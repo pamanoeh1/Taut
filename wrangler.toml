@@ -24,4 +24,4 @@ run_worker_first = true
 [[d1_databases]]
 binding = "DB"
 database_name = "tautkilat-db"
-database_id = "GANTI_DENGAN_DATABASE_ID_DARI_WRANGLER_D1_CREATE"
+database_id = "1c797a73-23b1-4efe-840f-a3b48b2477a9"
