@@ -115,24 +115,169 @@ function tk_now_iso(?int $ts = null): string
     return gmdate('Y-m-d\TH:i:s.000\Z', $ts ?? time());
 }
 
+function tk_normalize_ws_id(string $raw): string
+{
+    $clean = strtolower(trim($raw));
+    $clean = (string)preg_replace('/[^a-z0-9_-]+/', '-', $clean);
+    $clean = trim($clean, '-');
+    return substr($clean, 0, 48);
+}
+
+function tk_get_ws_name(array $state, string $wsId): string
+{
+    foreach ($state['workspaces'] ?? [] as $ws) {
+        if (($ws['id'] ?? '') === $wsId) {
+            return (string)($ws['name'] ?? 'Ruang Utama');
+        }
+    }
+    return 'Ruang Utama';
+}
+
+function tk_get_ws_settings(array &$state, string $wsId): array
+{
+    if (!isset($state['settingsByWorkspace']) || !is_array($state['settingsByWorkspace'])) {
+        $state['settingsByWorkspace'] = [];
+    }
+    if (!isset($state['settingsByWorkspace'][$wsId]) || !is_array($state['settingsByWorkspace'][$wsId])) {
+        $state['settingsByWorkspace'][$wsId] = [
+            'activeDomain' => '',
+            'customDomains' => [],
+            'zapierHookSecret' => 'tk_zap_' . bin2hex(random_bytes(12)),
+        ];
+    }
+    return $state['settingsByWorkspace'][$wsId];
+}
+
+function tk_set_ws_settings(array &$state, string $wsId, array $settings): void
+{
+    if (!isset($state['settingsByWorkspace']) || !is_array($state['settingsByWorkspace'])) {
+        $state['settingsByWorkspace'] = [];
+    }
+    $state['settingsByWorkspace'][$wsId] = $settings;
+    if ($wsId === 'default') {
+        $state['settings'] = $settings;
+    }
+}
+
+function tk_filter_by_ws(array $items, string $wsId): array
+{
+    $target = $wsId !== '' ? $wsId : 'default';
+    return array_values(array_filter($items, static function ($it) use ($target) {
+        return (($it['workspaceId'] ?? 'default') ?: 'default') === $target;
+    }));
+}
+
+function tk_resolve_bio_items(array $incoming, array $prevItems, string $ownerId): array
+{
+    $prevMap = [];
+    foreach ($prevItems as $p) {
+        if (!empty($p['id'])) {
+            $prevMap[(string)$p['id']] = $p;
+        }
+    }
+    $now = tk_now_iso();
+    $out = [];
+    foreach ($incoming as $idx => $it) {
+        if (!is_array($it)) continue;
+        $id = !empty($it['id']) ? (string)$it['id'] : ('bio-' . time() . '-' . $idx);
+        $prev = $prevMap[$id] ?? null;
+        $hasPassword = false;
+        $passwordHash = '';
+        if (!empty($it['clearPassword'])) {
+            $hasPassword = false;
+            $passwordHash = '';
+        } elseif (isset($it['password']) && trim((string)$it['password']) !== '') {
+            $hasPassword = true;
+            $passwordHash = password_hash(trim((string)$it['password']), PASSWORD_DEFAULT);
+        } elseif ($prev && !empty($prev['hasPassword']) && !empty($prev['passwordHash'])) {
+            $hasPassword = true;
+            $passwordHash = (string)$prev['passwordHash'];
+        }
+        $out[] = [
+            'id' => $id,
+            'ownerId' => (string)($it['ownerId'] ?? ($prev['ownerId'] ?? $ownerId)),
+            'title' => trim((string)($it['title'] ?? 'Tautan')),
+            'url' => trim((string)($it['url'] ?? '')),
+            'badge' => isset($it['badge']) && trim((string)$it['badge']) !== '' ? trim((string)$it['badge']) : null,
+            'hasPassword' => $hasPassword,
+            'passwordHash' => $passwordHash,
+            'order' => isset($it['order']) ? (int)$it['order'] : $idx,
+            'clicks' => isset($it['clicks']) ? (int)$it['clicks'] : (int)($prev['clicks'] ?? 0),
+            'isActive' => array_key_exists('isActive', $it) ? (bool)$it['isActive'] : true,
+            'createdAt' => (string)($it['createdAt'] ?? ($prev['createdAt'] ?? $now)),
+            'updatedAt' => $now,
+        ];
+    }
+    return $out;
+}
+
+function tk_sanitize_bio_dashboard(array $bio): array
+{
+    $bio['workspaceId'] = (string)($bio['workspaceId'] ?? 'default');
+    $items = [];
+    foreach ($bio['items'] ?? [] as $it) {
+        $itCopy = $it;
+        $itCopy['hasPassword'] = !empty($it['hasPassword']);
+        $itCopy['passwordHash'] = '';
+        unset($itCopy['password'], $itCopy['clearPassword']);
+        $items[] = $itCopy;
+    }
+    $bio['items'] = $items;
+    return $bio;
+}
+
+function tk_mask_bio_public(array $bio): array
+{
+    $bio['workspaceId'] = (string)($bio['workspaceId'] ?? 'default');
+    $items = [];
+    foreach ($bio['items'] ?? [] as $it) {
+        $itCopy = $it;
+        $locked = !empty($it['hasPassword']);
+        $itCopy['hasPassword'] = $locked;
+        $itCopy['passwordHash'] = '';
+        if ($locked) {
+            $itCopy['url'] = '';
+        }
+        unset($itCopy['password'], $itCopy['clearPassword']);
+        $items[] = $itCopy;
+    }
+    $bio['items'] = $items;
+    return $bio;
+}
+
 function tk_seed_state(): array
 {
     $now = time();
     $day = 86400;
+    $defaultSettings = [
+        'activeDomain' => '',
+        'customDomains' => [],
+        'zapierHookSecret' => 'tk_zap_' . bin2hex(random_bytes(12)),
+    ];
     return [
+        'workspaces' => [
+            [
+                'id' => 'default',
+                'name' => 'Ruang Utama',
+                'description' => 'Ruangan database utama untuk semua tautan dan profil default.',
+                'createdAt' => tk_now_iso($now - 30 * $day),
+                'updatedAt' => tk_now_iso($now - 30 * $day),
+                'createdBy' => 'admin',
+            ],
+        ],
         'accounts' => [
             [
                 'username' => 'admin',
                 'passwordHash' => password_hash('admin123!', PASSWORD_DEFAULT),
                 'role' => 'super_admin',
+                'workspaceId' => 'default',
                 'createdAt' => tk_now_iso($now - 30 * $day),
                 'updatedAt' => tk_now_iso($now - 30 * $day),
             ],
         ],
-        'settings' => [
-            'activeDomain' => '',
-            'customDomains' => [],
-            'zapierHookSecret' => 'tk_zap_' . bin2hex(random_bytes(12)),
+        'settings' => $defaultSettings,
+        'settingsByWorkspace' => [
+            'default' => $defaultSettings,
         ],
         'apiKeys' => [],
         'webhooks' => [],
@@ -141,6 +286,7 @@ function tk_seed_state(): array
             [
                 'slug' => 'promo-desember',
                 'ownerId' => 'demo-workspace',
+                'workspaceId' => 'default',
                 'linkType' => 'url',
                 'targetUrl' => 'https://tokopedia.com/promo-akhir-tahun-elektronik',
                 'title' => 'Kampanye Promo Akhir Tahun 2026',
@@ -163,6 +309,7 @@ function tk_seed_state(): array
             [
                 'slug' => 'katalog-2026',
                 'ownerId' => 'demo-workspace',
+                'workspaceId' => 'default',
                 'linkType' => 'url',
                 'targetUrl' => 'https://developer.mozilla.org/en-US/docs/Web/HTTP',
                 'title' => 'Dokumentasi Katalog Produk & API',
@@ -182,6 +329,7 @@ function tk_seed_state(): array
             [
                 'slug' => 'vip-akses',
                 'ownerId' => 'demo-workspace',
+                'workspaceId' => 'default',
                 'linkType' => 'url',
                 'targetUrl' => 'https://nodejs.org/en/docs',
                 'title' => 'Dokumen Internal Tim (Terproteksi)',
@@ -204,6 +352,7 @@ function tk_seed_state(): array
             [
                 'handle' => 'nusantarastudio',
                 'ownerId' => 'demo-workspace',
+                'workspaceId' => 'default',
                 'displayName' => 'Nadia Pratama — Nusantara Studio',
                 'bio' => 'Product Engineer & Digital Strategist. Kumpulan tautan katalog produk, dokumentasi API, dan jadwal sesi konsultasi.',
                 'theme' => 'cobalt',
@@ -219,6 +368,8 @@ function tk_seed_state(): array
                         'title' => 'Promo Akhir Tahun (Diskon s.d. 60%)',
                         'url' => 'https://tokopedia.com',
                         'badge' => 'Promo',
+                        'hasPassword' => false,
+                        'passwordHash' => '',
                         'order' => 0,
                         'clicks' => 214,
                         'isActive' => true,
@@ -230,6 +381,8 @@ function tk_seed_state(): array
                         'ownerId' => 'demo-workspace',
                         'title' => 'Dokumentasi API & Panduan Integrasi',
                         'url' => 'https://developer.mozilla.org',
+                        'hasPassword' => false,
+                        'passwordHash' => '',
                         'order' => 1,
                         'clicks' => 132,
                         'isActive' => true,
@@ -242,6 +395,74 @@ function tk_seed_state(): array
     ];
 }
 
+function tk_migrate_state(array $state): array
+{
+    $now = tk_now_iso();
+    if (empty($state['workspaces']) || !is_array($state['workspaces'])) {
+        $state['workspaces'] = [[
+            'id' => 'default',
+            'name' => 'Ruang Utama',
+            'description' => 'Ruangan database utama untuk semua tautan dan profil default.',
+            'createdAt' => $now,
+            'updatedAt' => $now,
+            'createdBy' => 'admin',
+        ]];
+    }
+    $hasDefaultWs = false;
+    foreach ($state['workspaces'] as $w) {
+        if (($w['id'] ?? '') === 'default') {
+            $hasDefaultWs = true;
+            break;
+        }
+    }
+    if (!$hasDefaultWs) {
+        array_unshift($state['workspaces'], [
+            'id' => 'default',
+            'name' => 'Ruang Utama',
+            'description' => 'Ruangan database utama untuk semua tautan dan profil default.',
+            'createdAt' => $now,
+            'updatedAt' => $now,
+            'createdBy' => 'admin',
+        ]);
+    }
+    if (!isset($state['settingsByWorkspace']) || !is_array($state['settingsByWorkspace'])) {
+        $state['settingsByWorkspace'] = [];
+    }
+    if (empty($state['settingsByWorkspace']['default'])) {
+        $state['settingsByWorkspace']['default'] = $state['settings'] ?? [
+            'activeDomain' => '',
+            'customDomains' => [],
+            'zapierHookSecret' => 'tk_zap_' . bin2hex(random_bytes(12)),
+        ];
+    }
+    foreach ($state['accounts'] ?? [] as &$acc) {
+        if (empty($acc['workspaceId'])) $acc['workspaceId'] = 'default';
+    }
+    unset($acc);
+    foreach (['links', 'clicks', 'apiKeys', 'webhooks', 'webhookLogs'] as $col) {
+        if (!isset($state[$col]) || !is_array($state[$col])) $state[$col] = [];
+        foreach ($state[$col] as &$row) {
+            if (empty($row['workspaceId'])) $row['workspaceId'] = 'default';
+        }
+        unset($row);
+    }
+    if (!isset($state['bios']) || !is_array($state['bios'])) $state['bios'] = [];
+    foreach ($state['bios'] as &$b) {
+        if (empty($b['workspaceId'])) $b['workspaceId'] = 'default';
+        if (isset($b['items']) && is_array($b['items'])) {
+            foreach ($b['items'] as &$it) {
+                $it['hasPassword'] = !empty($it['hasPassword']);
+                if (!isset($it['passwordHash'])) $it['passwordHash'] = '';
+            }
+            unset($it);
+        } else {
+            $b['items'] = [];
+        }
+    }
+    unset($b);
+    return $state;
+}
+
 function tk_load_state(): array
 {
     tk_ensure_data_dir();
@@ -250,7 +471,7 @@ function tk_load_state(): array
         if ($raw) {
             $parsed = json_decode($raw, true);
             if (is_array($parsed) && isset($parsed['links']) && isset($parsed['accounts'])) {
-                return $parsed;
+                return tk_migrate_state($parsed);
             }
         }
     }
@@ -475,9 +696,29 @@ if ($tokenCandidate !== '' && strpos($tokenCandidate, 'tk_live_') !== 0) {
     if ($verified) {
         foreach ($state['accounts'] as $acc) {
             if (strcasecmp($acc['username'], (string)$verified['username']) === 0) {
+                $assignedWs = (string)($acc['workspaceId'] ?? 'default');
+                $reqWs = (string)($verified['workspaceId'] ?? '');
+                $reqExists = false;
+                foreach ($state['workspaces'] as $w) {
+                    if (($w['id'] ?? '') === $reqWs) {
+                        $reqExists = true;
+                        break;
+                    }
+                }
+                $effectiveWs = ($acc['role'] === 'super_admin' && $reqWs !== '' && $reqExists) ? $reqWs : $assignedWs;
+                $wsExists = false;
+                foreach ($state['workspaces'] as $w) {
+                    if (($w['id'] ?? '') === $effectiveWs) {
+                        $wsExists = true;
+                        break;
+                    }
+                }
+                if (!$wsExists) $effectiveWs = 'default';
                 $sessionUser = [
                     'username' => $acc['username'],
                     'role' => $acc['role'],
+                    'workspaceId' => $effectiveWs,
+                    'workspaceName' => tk_get_ws_name($state, $effectiveWs),
                     'createdAt' => $acc['createdAt'],
                 ];
                 break;
@@ -514,7 +755,7 @@ $requireSuperAdmin = function () use ($sessionUser): void {
         tk_json_response(401, ['error' => 'Silakan login terlebih dahulu.']);
     }
     if ($sessionUser['role'] !== 'super_admin') {
-        tk_json_response(403, ['error' => 'Akses ditolak: hanya Super Admin yang dapat mengelola anggota.']);
+        tk_json_response(403, ['error' => 'Akses ditolak: hanya Super Admin yang dapat mengelola anggota & ruangan database.']);
     }
 };
 
@@ -569,6 +810,7 @@ if ($method === 'GET' && preg_match('#^/s/([^/]+)$#', $routePath, $m)) {
     array_unshift($state['clicks'], [
         'id' => 'clk-' . time() . '-' . bin2hex(random_bytes(3)),
         'ownerId' => $link['ownerId'] ?? 'admin',
+        'workspaceId' => $link['workspaceId'] ?? 'default',
         'slug' => $link['slug'],
         'country' => $countryCode === 'ID' ? 'Indonesia' : $countryCode,
         'city' => 'Jakarta',
@@ -623,9 +865,11 @@ if ($routePath === '/api/auth/login' && $method === 'POST') {
         tk_json_response(401, ['error' => 'Username atau kata sandi salah.']);
     }
 
+    $wsId = (string)($matched['workspaceId'] ?? 'default');
     $token = tk_sign_token([
         'username' => $matched['username'],
         'role' => $matched['role'],
+        'workspaceId' => $wsId,
         'exp' => (int)(microtime(true) * 1000) + 7 * 86400 * 1000,
     ]);
 
@@ -634,6 +878,8 @@ if ($routePath === '/api/auth/login' && $method === 'POST') {
         'user' => [
             'username' => $matched['username'],
             'role' => $matched['role'],
+            'workspaceId' => $wsId,
+            'workspaceName' => tk_get_ws_name($state, $wsId),
             'createdAt' => $matched['createdAt'],
         ],
     ]);
@@ -666,13 +912,147 @@ if ($routePath === '/api/auth/change-password' && $method === 'POST') {
     tk_json_response(404, ['error' => 'Akun tidak ditemukan.']);
 }
 
+// Workspace Rooms (Super Admin Only)
+if ($routePath === '/api/workspaces' && $method === 'GET') {
+    $requireSuperAdmin();
+    $workspaces = array_map(static function ($ws) use ($state) {
+        $wsId = (string)$ws['id'];
+        $memberCount = count(array_filter($state['accounts'], static fn($a) => (($a['workspaceId'] ?? 'default') ?: 'default') === $wsId));
+        $linkCount = count(array_filter($state['links'], static fn($l) => (($l['workspaceId'] ?? 'default') ?: 'default') === $wsId));
+        $bioCount = count(array_filter($state['bios'], static fn($b) => (($b['workspaceId'] ?? 'default') ?: 'default') === $wsId));
+        return array_merge($ws, [
+            'memberCount' => $memberCount,
+            'linkCount' => $linkCount,
+            'bioCount' => $bioCount,
+        ]);
+    }, $state['workspaces']);
+    tk_json_response(200, ['workspaces' => $workspaces, 'activeWorkspaceId' => $sessionUser['workspaceId']]);
+}
+
+if ($routePath === '/api/workspaces' && $method === 'POST') {
+    $requireSuperAdmin();
+    $body = tk_read_json_body();
+    $name = trim((string)($body['name'] ?? ''));
+    if (strlen($name) < 2 || strlen($name) > 60) {
+        tk_json_response(400, ['error' => 'Nama ruangan/database harus 2–60 karakter.']);
+    }
+    $id = tk_normalize_ws_id((string)($body['id'] ?? $name));
+    if (!preg_match('/^[a-z0-9][a-z0-9_-]{1,47}$/', $id)) {
+        tk_json_response(400, ['error' => 'ID ruangan harus 2–48 karakter (huruf kecil, angka, strip, garis bawah).']);
+    }
+    foreach ($state['workspaces'] as $w) {
+        if (($w['id'] ?? '') === $id) {
+            tk_json_response(409, ['error' => "ID ruangan \"$id\" sudah digunakan."]);
+        }
+    }
+    $now = tk_now_iso();
+    $ws = [
+        'id' => $id,
+        'name' => $name,
+        'description' => trim((string)($body['description'] ?? '')),
+        'createdAt' => $now,
+        'updatedAt' => $now,
+        'createdBy' => $sessionUser['username'],
+    ];
+    $state['workspaces'][] = $ws;
+    tk_get_ws_settings($state, $id);
+    tk_save_state($state);
+    tk_json_response(201, ['workspace' => array_merge($ws, ['memberCount' => 0, 'linkCount' => 0, 'bioCount' => 0])]);
+}
+
+if ($routePath === '/api/workspaces/switch' && $method === 'POST') {
+    $requireSuperAdmin();
+    $body = tk_read_json_body();
+    $targetId = trim((string)($body['workspaceId'] ?? ''));
+    $found = null;
+    foreach ($state['workspaces'] as $w) {
+        if (($w['id'] ?? '') === $targetId) {
+            $found = $w;
+            break;
+        }
+    }
+    if (!$found) {
+        tk_json_response(404, ['error' => 'Ruangan database tidak ditemukan.']);
+    }
+    $token = tk_sign_token([
+        'username' => $sessionUser['username'],
+        'role' => $sessionUser['role'],
+        'workspaceId' => $found['id'],
+        'exp' => (int)(microtime(true) * 1000) + 7 * 86400 * 1000,
+    ]);
+    tk_json_response(200, [
+        'token' => $token,
+        'user' => [
+            'username' => $sessionUser['username'],
+            'role' => $sessionUser['role'],
+            'workspaceId' => $found['id'],
+            'workspaceName' => $found['name'],
+            'createdAt' => $sessionUser['createdAt'],
+        ],
+    ]);
+}
+
+if (preg_match('#^/api/workspaces/([^/]+)$#', $routePath, $m) && $method === 'PATCH') {
+    $requireSuperAdmin();
+    $targetId = urldecode($m[1]);
+    $body = tk_read_json_body();
+    foreach ($state['workspaces'] as &$w) {
+        if (($w['id'] ?? '') === $targetId) {
+            if (array_key_exists('name', $body)) {
+                $name = trim((string)$body['name']);
+                if (strlen($name) < 2 || strlen($name) > 60) {
+                    tk_json_response(400, ['error' => 'Nama ruangan harus 2–60 karakter.']);
+                }
+                $w['name'] = $name;
+            }
+            if (array_key_exists('description', $body)) {
+                $w['description'] = trim((string)$body['description']);
+            }
+            $w['updatedAt'] = tk_now_iso();
+            tk_save_state($state);
+            tk_json_response(200, ['workspace' => $w]);
+        }
+    }
+    unset($w);
+    tk_json_response(404, ['error' => 'Ruangan database tidak ditemukan.']);
+}
+
+if (preg_match('#^/api/workspaces/([^/]+)$#', $routePath, $m) && $method === 'DELETE') {
+    $requireSuperAdmin();
+    $targetId = urldecode($m[1]);
+    if ($targetId === 'default') {
+        tk_json_response(400, ['error' => 'Ruang Utama tidak dapat dihapus.']);
+    }
+    if ($targetId === $sessionUser['workspaceId']) {
+        tk_json_response(400, ['error' => 'Pindah ke ruangan lain terlebih dahulu sebelum menghapus ruangan aktif.']);
+    }
+    foreach ($state['accounts'] as $acc) {
+        if (($acc['workspaceId'] ?? 'default') === $targetId) {
+            tk_json_response(400, ['error' => 'Masih ada admin yang ditugaskan di ruangan ini. Pindahkan admin terlebih dahulu.']);
+        }
+    }
+    $state['workspaces'] = array_values(array_filter($state['workspaces'], static fn($w) => ($w['id'] ?? '') !== $targetId));
+    unset($state['settingsByWorkspace'][$targetId]);
+    $state['links'] = array_values(array_filter($state['links'], static fn($l) => ($l['workspaceId'] ?? 'default') !== $targetId));
+    $state['clicks'] = array_values(array_filter($state['clicks'], static fn($c) => ($c['workspaceId'] ?? 'default') !== $targetId));
+    $state['bios'] = array_values(array_filter($state['bios'], static fn($b) => ($b['workspaceId'] ?? 'default') !== $targetId));
+    $state['apiKeys'] = array_values(array_filter($state['apiKeys'], static fn($k) => ($k['workspaceId'] ?? 'default') !== $targetId));
+    $state['webhooks'] = array_values(array_filter($state['webhooks'], static fn($wh) => ($wh['workspaceId'] ?? 'default') !== $targetId));
+    $state['webhookLogs'] = array_values(array_filter($state['webhookLogs'], static fn($lg) => ($lg['workspaceId'] ?? 'default') !== $targetId));
+    tk_save_state($state);
+    tk_json_response(200, ['deleted' => true]);
+}
+
 // Team Management
 if ($routePath === '/api/team/members' && $method === 'GET') {
     $requireSuperAdmin();
-    $members = array_map(static function ($a) {
+    $members = array_map(static function ($a) use ($state) {
+        $wsId = (string)($a['workspaceId'] ?? 'default');
         return [
             'username' => $a['username'],
             'role' => $a['role'],
+            'workspaceId' => $wsId,
+            'workspaceName' => tk_get_ws_name($state, $wsId),
             'createdAt' => $a['createdAt'],
             'updatedAt' => $a['updatedAt'],
         ];
@@ -686,6 +1066,17 @@ if ($routePath === '/api/team/members' && $method === 'POST') {
     $uname = strtolower(trim((string)($body['username'] ?? '')));
     $pass = (string)($body['password'] ?? '');
     $role = (($body['role'] ?? 'member') === 'super_admin') ? 'super_admin' : 'member';
+    $wsId = trim((string)($body['workspaceId'] ?? 'default')) ?: 'default';
+    $wsValid = false;
+    foreach ($state['workspaces'] as $w) {
+        if (($w['id'] ?? '') === $wsId) {
+            $wsValid = true;
+            break;
+        }
+    }
+    if (!$wsValid) {
+        tk_json_response(400, ['error' => 'Ruangan database yang dipilih tidak ditemukan.']);
+    }
     if (!preg_match('/^[a-z0-9_.-]{3,32}$/', $uname)) {
         tk_json_response(400, ['error' => 'Username harus 3-32 karakter (huruf kecil, angka, titik, underscore, strip).']);
     }
@@ -702,11 +1093,65 @@ if ($routePath === '/api/team/members' && $method === 'POST') {
         'username' => $uname,
         'passwordHash' => password_hash($pass, PASSWORD_DEFAULT),
         'role' => $role,
+        'workspaceId' => $wsId,
         'createdAt' => $now,
         'updatedAt' => $now,
     ];
     tk_save_state($state);
-    tk_json_response(201, ['member' => ['username' => $uname, 'role' => $role, 'createdAt' => $now, 'updatedAt' => $now]]);
+    tk_json_response(201, [
+        'member' => [
+            'username' => $uname,
+            'role' => $role,
+            'workspaceId' => $wsId,
+            'workspaceName' => tk_get_ws_name($state, $wsId),
+            'createdAt' => $now,
+            'updatedAt' => $now,
+        ],
+    ]);
+}
+
+if (preg_match('#^/api/team/members/([^/]+)$#', $routePath, $m) && $method === 'PATCH') {
+    $requireSuperAdmin();
+    $target = strtolower(urldecode($m[1]));
+    $body = tk_read_json_body();
+    foreach ($state['accounts'] as &$acc) {
+        if (strtolower((string)$acc['username']) === $target) {
+            if (!empty($body['workspaceId'])) {
+                $nextWs = trim((string)$body['workspaceId']);
+                $wsValid = false;
+                foreach ($state['workspaces'] as $w) {
+                    if (($w['id'] ?? '') === $nextWs) {
+                        $wsValid = true;
+                        break;
+                    }
+                }
+                if (!$wsValid) tk_json_response(400, ['error' => 'Ruangan database tujuan tidak ditemukan.']);
+                $acc['workspaceId'] = $nextWs;
+            }
+            if (!empty($body['role'])) {
+                $nextRole = ($body['role'] === 'super_admin') ? 'super_admin' : 'member';
+                if (strtolower((string)$acc['username']) === strtolower($sessionUser['username']) && $nextRole !== 'super_admin') {
+                    tk_json_response(400, ['error' => 'Anda tidak dapat menurunkan peran akun Super Admin yang sedang aktif.']);
+                }
+                $acc['role'] = $nextRole;
+            }
+            $acc['updatedAt'] = tk_now_iso();
+            tk_save_state($state);
+            $wsId = (string)($acc['workspaceId'] ?? 'default');
+            tk_json_response(200, [
+                'member' => [
+                    'username' => $acc['username'],
+                    'role' => $acc['role'],
+                    'workspaceId' => $wsId,
+                    'workspaceName' => tk_get_ws_name($state, $wsId),
+                    'createdAt' => $acc['createdAt'],
+                    'updatedAt' => $acc['updatedAt'],
+                ],
+            ]);
+        }
+    }
+    unset($acc);
+    tk_json_response(404, ['error' => 'Anggota tidak ditemukan.']);
 }
 
 if (preg_match('#^/api/team/members/([^/]+)$#', $routePath, $m) && $method === 'DELETE') {
@@ -723,28 +1168,32 @@ if (preg_match('#^/api/team/members/([^/]+)$#', $routePath, $m) && $method === '
     tk_json_response(200, ['deleted' => true]);
 }
 
-// Custom Domains
+// Custom Domains (scoped per workspace)
 if ($routePath === '/api/settings/domains' && $method === 'GET') {
     $requireSession();
-    tk_json_response(200, ['settings' => $state['settings']]);
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    $wsSettings = tk_get_ws_settings($state, $wsId);
+    tk_json_response(200, ['settings' => $wsSettings]);
 }
 
 if ($routePath === '/api/settings/domains' && $method === 'POST') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    $wsSettings = tk_get_ws_settings($state, $wsId);
     $body = tk_read_json_body();
     $check = tk_validate_domain((string)($body['domain'] ?? ''));
     if (!$check['valid']) {
         tk_json_response(400, ['error' => $check['error']]);
     }
     $domain = $check['domain'];
-    foreach ($state['settings']['customDomains'] as $d) {
+    foreach ($wsSettings['customDomains'] as $d) {
         if ($d['domain'] === $domain) {
             tk_json_response(409, ['error' => "Domain \"$domain\" sudah terhubung."]);
         }
     }
     $tier = (($body['planTier'] ?? 'free') === 'paid') ? 'paid' : 'free';
     $digest = substr(hash('sha256', $domain), 0, 12);
-    $state['settings']['customDomains'][] = [
+    $wsSettings['customDomains'][] = [
         'domain' => $domain,
         'planTier' => $tier,
         'cnameTarget' => TK_DEFAULT_CNAME,
@@ -757,18 +1206,21 @@ if ($routePath === '/api/settings/domains' && $method === 'POST') {
         'diagnosticMessage' => 'Tambahkan CNAME ke ' . TK_DEFAULT_CNAME . ' untuk mengaktifkan SSL.',
     ];
     if (($body['setAsDefault'] ?? true) !== false) {
-        $state['settings']['activeDomain'] = $domain;
+        $wsSettings['activeDomain'] = $domain;
     }
+    tk_set_ws_settings($state, $wsId, $wsSettings);
     tk_save_state($state);
-    tk_json_response(201, ['settings' => $state['settings']]);
+    tk_json_response(201, ['settings' => $wsSettings]);
 }
 
 if (preg_match('#^/api/settings/domains/([^/]+)/verify$#', $routePath, $m) && $method === 'POST') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    $wsSettings = tk_get_ws_settings($state, $wsId);
     $target = strtolower(urldecode($m[1]));
     $body = tk_read_json_body();
     $activate = !empty($body['activateSandbox']);
-    foreach ($state['settings']['customDomains'] as &$d) {
+    foreach ($wsSettings['customDomains'] as &$d) {
         if ($d['domain'] === $target) {
             $d['lastCheckedAt'] = tk_now_iso();
             if ($activate) {
@@ -792,8 +1244,9 @@ if (preg_match('#^/api/settings/domains/([^/]+)/verify$#', $routePath, $m) && $m
                     ? 'DNS CNAME terverifikasi. SSL Cloudflare aktif.'
                     : 'Record CNAME ke ' . TK_DEFAULT_CNAME . ' belum terdeteksi di DNS publik.';
             }
+            tk_set_ws_settings($state, $wsId, $wsSettings);
             tk_save_state($state);
-            tk_json_response(200, ['settings' => $state['settings']]);
+            tk_json_response(200, ['settings' => $wsSettings]);
         }
     }
     unset($d);
@@ -802,26 +1255,32 @@ if (preg_match('#^/api/settings/domains/([^/]+)/verify$#', $routePath, $m) && $m
 
 if ($routePath === '/api/settings/domains/active' && $method === 'PATCH') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    $wsSettings = tk_get_ws_settings($state, $wsId);
     $body = tk_read_json_body();
-    $state['settings']['activeDomain'] = strtolower(trim((string)($body['activeDomain'] ?? '')));
+    $wsSettings['activeDomain'] = strtolower(trim((string)($body['activeDomain'] ?? '')));
+    tk_set_ws_settings($state, $wsId, $wsSettings);
     tk_save_state($state);
-    tk_json_response(200, ['settings' => $state['settings']]);
+    tk_json_response(200, ['settings' => $wsSettings]);
 }
 
 if (preg_match('#^/api/settings/domains/([^/]+)$#', $routePath, $m) && $method === 'DELETE') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    $wsSettings = tk_get_ws_settings($state, $wsId);
     $target = strtolower(urldecode($m[1]));
-    $state['settings']['customDomains'] = array_values(array_filter(
-        $state['settings']['customDomains'],
+    $wsSettings['customDomains'] = array_values(array_filter(
+        $wsSettings['customDomains'],
         static function ($d) use ($target) {
             return $d['domain'] !== $target;
         }
     ));
-    if (($state['settings']['activeDomain'] ?? '') === $target) {
-        $state['settings']['activeDomain'] = $state['settings']['customDomains'][0]['domain'] ?? '';
+    if (($wsSettings['activeDomain'] ?? '') === $target) {
+        $wsSettings['activeDomain'] = $wsSettings['customDomains'][0]['domain'] ?? '';
     }
+    tk_set_ws_settings($state, $wsId, $wsSettings);
     tk_save_state($state);
-    tk_json_response(200, ['settings' => $state['settings']]);
+    tk_json_response(200, ['settings' => $wsSettings]);
 }
 
 // Scanner status, Developer API keys, Webhooks
@@ -837,17 +1296,20 @@ if ($routePath === '/api/security/scanner-status') {
 
 if ($routePath === '/api/developer/keys' && $method === 'GET') {
     $requireSession();
-    tk_json_response(200, ['apiKeys' => $state['apiKeys']]);
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    tk_json_response(200, ['apiKeys' => tk_filter_by_ws($state['apiKeys'], $wsId)]);
 }
 
 if ($routePath === '/api/developer/keys' && $method === 'POST') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $body = tk_read_json_body();
     $name = trim((string)($body['name'] ?? ''));
     if ($name === '') tk_json_response(400, ['error' => 'Nama API Key wajib diisi.']);
     $rawKey = 'tk_live_' . bin2hex(random_bytes(16));
     $entry = [
         'id' => 'key-' . time(),
+        'workspaceId' => $wsId,
         'name' => $name,
         'prefix' => substr($rawKey, 0, 14) . '...' . substr($rawKey, -4),
         'keyHash' => hash('sha256', $rawKey),
@@ -861,9 +1323,10 @@ if ($routePath === '/api/developer/keys' && $method === 'POST') {
 
 if (preg_match('#^/api/developer/keys/([^/]+)$#', $routePath, $m) && $method === 'DELETE') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $id = urldecode($m[1]);
-    $state['apiKeys'] = array_values(array_filter($state['apiKeys'], static function ($k) use ($id) {
-        return $k['id'] !== $id;
+    $state['apiKeys'] = array_values(array_filter($state['apiKeys'], static function ($k) use ($id, $wsId) {
+        return !($k['id'] === $id && (($k['workspaceId'] ?? 'default') === $wsId));
     }));
     tk_save_state($state);
     tk_json_response(200, ['deleted' => true]);
@@ -871,16 +1334,22 @@ if (preg_match('#^/api/developer/keys/([^/]+)$#', $routePath, $m) && $method ===
 
 if ($routePath === '/api/developer/webhooks' && $method === 'GET') {
     $requireSession();
-    tk_json_response(200, ['webhooks' => $state['webhooks'], 'logs' => $state['webhookLogs']]);
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    tk_json_response(200, [
+        'webhooks' => tk_filter_by_ws($state['webhooks'], $wsId),
+        'logs' => tk_filter_by_ws($state['webhookLogs'], $wsId),
+    ]);
 }
 
 if ($routePath === '/api/developer/webhooks' && $method === 'POST') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $body = tk_read_json_body();
     $check = tk_validate_url((string)($body['targetUrl'] ?? ''));
     if (!$check['valid']) tk_json_response(400, ['error' => $check['error']]);
     $wh = [
         'id' => 'wh-' . time(),
+        'workspaceId' => $wsId,
         'name' => trim((string)($body['name'] ?? '')) ?: $check['host'],
         'targetUrl' => $check['normalizedUrl'],
         'events' => is_array($body['events'] ?? null) ? $body['events'] : ['link.clicked'],
@@ -895,10 +1364,11 @@ if ($routePath === '/api/developer/webhooks' && $method === 'POST') {
 
 if (preg_match('#^/api/developer/webhooks/([^/]+)/test$#', $routePath, $m) && $method === 'POST') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $id = urldecode($m[1]);
     $foundWh = null;
     foreach ($state['webhooks'] as $w) {
-        if ($w['id'] === $id) {
+        if ($w['id'] === $id && (($w['workspaceId'] ?? 'default') === $wsId)) {
             $foundWh = $w;
             break;
         }
@@ -906,6 +1376,7 @@ if (preg_match('#^/api/developer/webhooks/([^/]+)/test$#', $routePath, $m) && $m
     if (!$foundWh) tk_json_response(404, ['error' => 'Webhook tidak ditemukan.']);
     $logEntry = [
         'id' => 'whlog-' . time(),
+        'workspaceId' => $wsId,
         'webhookId' => $id,
         'event' => 'link.clicked',
         'targetUrl' => $foundWh['targetUrl'],
@@ -917,27 +1388,31 @@ if (preg_match('#^/api/developer/webhooks/([^/]+)/test$#', $routePath, $m) && $m
     array_unshift($state['webhookLogs'], $logEntry);
     if (count($state['webhookLogs']) > 50) $state['webhookLogs'] = array_slice($state['webhookLogs'], 0, 50);
     tk_save_state($state);
-    tk_json_response(200, ['log' => $logEntry, 'logs' => $state['webhookLogs']]);
+    tk_json_response(200, ['log' => $logEntry, 'logs' => tk_filter_by_ws($state['webhookLogs'], $wsId)]);
 }
 
 if (preg_match('#^/api/developer/webhooks/([^/]+)$#', $routePath, $m) && $method === 'DELETE') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $id = urldecode($m[1]);
-    $state['webhooks'] = array_values(array_filter($state['webhooks'], static function ($w) use ($id) {
-        return $w['id'] !== $id;
+    $state['webhooks'] = array_values(array_filter($state['webhooks'], static function ($w) use ($id, $wsId) {
+        return !($w['id'] === $id && (($w['workspaceId'] ?? 'default') === $wsId));
     }));
     tk_save_state($state);
     tk_json_response(200, ['deleted' => true]);
 }
 
-// Shortlinks CRUD
+// Shortlinks CRUD (scoped per workspace)
 if ($routePath === '/api/links' && $method === 'GET') {
     $requireSession();
-    tk_json_response(200, ['links' => $state['links']]);
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    tk_json_response(200, ['links' => tk_filter_by_ws($state['links'], $wsId)]);
 }
 
 if ($routePath === '/api/links' && $method === 'POST') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    $wsSettings = tk_get_ws_settings($state, $wsId);
     $body = tk_read_json_body();
     $linkType = (($body['linkType'] ?? 'url') === 'vcard') ? 'vcard' : 'url';
     $vcard = is_array($body['vcard'] ?? null) ? $body['vcard'] : null;
@@ -970,10 +1445,11 @@ if ($routePath === '/api/links' && $method === 'POST') {
     $newLink = [
         'slug' => $slug,
         'ownerId' => $sessionUser['username'],
+        'workspaceId' => $wsId,
         'linkType' => $linkType,
         'targetUrl' => $check['normalizedUrl'],
         'title' => trim((string)($body['title'] ?? '')) ?: $check['host'],
-        'customDomain' => strtolower(trim((string)($body['customDomain'] ?? ($state['settings']['activeDomain'] ?? '')))),
+        'customDomain' => strtolower(trim((string)($body['customDomain'] ?? ($wsSettings['activeDomain'] ?? '')))),
         'redirectType' => ((int)($body['redirectType'] ?? 302) === 301) ? 301 : 302,
         'isActive' => true,
         'hasPassword' => $plainPass !== '',
@@ -1003,6 +1479,7 @@ if ($routePath === '/api/links' && $method === 'POST') {
 
 if ($routePath === '/api/links/bulk' && $method === 'POST') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $body = tk_read_json_body();
     $rows = is_array($body['rows'] ?? null) ? $body['rows'] : [];
     $domain = strtolower(trim((string)($body['customDomain'] ?? '')));
@@ -1019,10 +1496,26 @@ if ($routePath === '/api/links/bulk' && $method === 'POST') {
             continue;
         }
         $slug = strtolower(trim((string)($row['slug'] ?? ''))) ?: tk_generate_slug(6);
+        $exists = false;
+        foreach ($state['links'] as $l) {
+            if ($l['slug'] === $slug) {
+                $exists = true;
+                break;
+            }
+        }
+        if ($exists) {
+            if (!empty($row['slug'])) {
+                $skippedCount++;
+                $results[] = ['rowNumber' => $row['rowNumber'] ?? 0, 'targetUrl' => $check['normalizedUrl'], 'slug' => $slug, 'customDomain' => $domain, 'status' => 'skipped', 'reason' => "Slug \"$slug\" sudah terpakai."];
+                continue;
+            }
+            $slug = tk_generate_slug(7);
+        }
         $now = tk_now_iso();
         $link = [
             'slug' => $slug,
             'ownerId' => $sessionUser['username'],
+            'workspaceId' => $wsId,
             'linkType' => 'url',
             'targetUrl' => $check['normalizedUrl'],
             'title' => trim((string)($row['title'] ?? '')) ?: $check['host'],
@@ -1113,6 +1606,7 @@ if (preg_match('#^/api/links/([^/]+)/vcard$#', $routePath, $m) && $method === 'G
 
 if (preg_match('#^/api/links/([^/]+)$#', $routePath, $m) && $method === 'PATCH') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $slug = strtolower(urldecode($m[1]));
     $body = tk_read_json_body();
     $patchFields = [
@@ -1121,7 +1615,7 @@ if (preg_match('#^/api/links/([^/]+)$#', $routePath, $m) && $method === 'PATCH')
         'utm', 'geoRules', 'deviceRules', 'abVariants', 'timeRule', 'vcard'
     ];
     foreach ($state['links'] as $idx => &$l) {
-        if ($l['slug'] === $slug) {
+        if ($l['slug'] === $slug && (($l['workspaceId'] ?? 'default') === $wsId)) {
             if (!empty($body['newSlug'])) {
                 $newSlug = strtolower(trim((string)$body['newSlug']));
                 if (!preg_match('/^[a-z0-9_-]{3,64}$/', $newSlug)) {
@@ -1134,7 +1628,9 @@ if (preg_match('#^/api/links/([^/]+)$#', $routePath, $m) && $method === 'PATCH')
                 }
                 $l['slug'] = $newSlug;
                 foreach ($state['clicks'] as &$clk) {
-                    if (($clk['slug'] ?? '') === $slug) $clk['slug'] = $newSlug;
+                    if (($clk['slug'] ?? '') === $slug && (($clk['workspaceId'] ?? 'default') === $wsId)) {
+                        $clk['slug'] = $newSlug;
+                    }
                 }
                 unset($clk);
             }
@@ -1161,14 +1657,15 @@ if (preg_match('#^/api/links/([^/]+)$#', $routePath, $m) && $method === 'PATCH')
         }
     }
     unset($l);
-    tk_json_response(404, ['error' => 'Tautan tidak ditemukan.']);
+    tk_json_response(404, ['error' => 'Tautan tidak ditemukan di ruangan ini.']);
 }
 
 if (preg_match('#^/api/links/([^/]+)$#', $routePath, $m) && $method === 'DELETE') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $slug = strtolower(urldecode($m[1]));
-    $state['links'] = array_values(array_filter($state['links'], static function ($l) use ($slug) {
-        return $l['slug'] !== $slug;
+    $state['links'] = array_values(array_filter($state['links'], static function ($l) use ($slug, $wsId) {
+        return !($l['slug'] === $slug && (($l['workspaceId'] ?? 'default') === $wsId));
     }));
     tk_save_state($state);
     tk_json_response(200, ['deleted' => true]);
@@ -1176,9 +1673,12 @@ if (preg_match('#^/api/links/([^/]+)$#', $routePath, $m) && $method === 'DELETE'
 
 if ($routePath === '/api/analytics' && $method === 'GET') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $filterSlug = !empty($_GET['slug']) && $_GET['slug'] !== 'all' ? strtolower((string)$_GET['slug']) : '';
-    $relLinks = $filterSlug ? array_values(array_filter($state['links'], static fn($l) => $l['slug'] === $filterSlug)) : $state['links'];
-    $relClicks = $filterSlug ? array_values(array_filter($state['clicks'], static fn($c) => $c['slug'] === $filterSlug)) : $state['clicks'];
+    $wsLinks = tk_filter_by_ws($state['links'], $wsId);
+    $wsClicks = tk_filter_by_ws($state['clicks'], $wsId);
+    $relLinks = $filterSlug ? array_values(array_filter($wsLinks, static fn($l) => $l['slug'] === $filterSlug)) : $wsLinks;
+    $relClicks = $filterSlug ? array_values(array_filter($wsClicks, static fn($c) => $c['slug'] === $filterSlug)) : $wsClicks;
     $sumClicks = array_reduce($relLinks, static fn($acc, $l) => $acc + (int)($l['clickCount'] ?? 0), 0);
 
     $groupBy = static function (array $items, string $field): array {
@@ -1220,11 +1720,14 @@ if ($routePath === '/api/analytics' && $method === 'GET') {
 
 if ($routePath === '/api/bios' && $method === 'GET') {
     $requireSession();
-    tk_json_response(200, ['profiles' => $state['bios']]);
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
+    $profiles = array_map('tk_sanitize_bio_dashboard', tk_filter_by_ws($state['bios'], $wsId));
+    tk_json_response(200, ['profiles' => $profiles]);
 }
 
 if ($routePath === '/api/bios' && $method === 'POST') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $body = tk_read_json_body();
     $handle = strtolower(trim((string)($body['handle'] ?? '')));
     if (!preg_match('/^[a-z0-9_-]{3,48}$/', $handle)) {
@@ -1238,9 +1741,11 @@ if ($routePath === '/api/bios' && $method === 'POST') {
     $displayName = trim((string)($body['displayName'] ?? ''));
     if ($displayName === '') tk_json_response(400, ['error' => 'Nama tampilan wajib diisi.']);
     $now = tk_now_iso();
+    $items = tk_resolve_bio_items(is_array($body['items'] ?? null) ? $body['items'] : [], [], $sessionUser['username']);
     $created = [
         'handle' => $handle,
         'ownerId' => $sessionUser['username'],
+        'workspaceId' => $wsId,
         'displayName' => $displayName,
         'bio' => trim((string)($body['bio'] ?? '')),
         'theme' => (string)($body['theme'] ?? 'cobalt'),
@@ -1249,20 +1754,49 @@ if ($routePath === '/api/bios' && $method === 'POST') {
         'avatarUrl' => isset($body['avatarUrl']) ? trim((string)$body['avatarUrl']) : '/src/assets/images/avatar_bio_creator_1794832316229.jpg',
         'backgroundImageUrl' => isset($body['backgroundImageUrl']) ? trim((string)$body['backgroundImageUrl']) : '',
         'backgroundOverlay' => (string)($body['backgroundOverlay'] ?? 'dark'),
-        'items' => is_array($body['items'] ?? null) ? $body['items'] : [],
+        'items' => $items,
         'createdAt' => $now,
         'updatedAt' => $now,
     ];
     array_unshift($state['bios'], $created);
     tk_save_state($state);
-    tk_json_response(201, ['profile' => $created]);
+    tk_json_response(201, ['profile' => tk_sanitize_bio_dashboard($created)]);
 }
 
 if (preg_match('#^/api/bio/([^/]+)$#', $routePath, $m) && $method === 'GET') {
     $handle = strtolower(urldecode($m[1]));
     foreach ($state['bios'] as $b) {
-        if ($b['handle'] === $handle) tk_json_response(200, ['profile' => $b]);
+        if ($b['handle'] === $handle) tk_json_response(200, ['profile' => tk_mask_bio_public($b)]);
     }
+    tk_json_response(404, ['error' => 'Profil Link-in-Bio tidak ditemukan.']);
+}
+
+if (preg_match('#^/api/bio/([^/]+)/items/([^/]+)/unlock$#', $routePath, $m) && $method === 'POST') {
+    $handle = strtolower(urldecode($m[1]));
+    $itemId = urldecode($m[2]);
+    $body = tk_read_json_body();
+    $attempt = (string)($body['password'] ?? '');
+    foreach ($state['bios'] as &$b) {
+        if ($b['handle'] === $handle) {
+            foreach ($b['items'] as &$it) {
+                if (($it['id'] ?? '') === $itemId) {
+                    if (!empty($it['hasPassword'])) {
+                        if ($attempt === '' || empty($it['passwordHash']) || !password_verify($attempt, (string)$it['passwordHash'])) {
+                            tk_json_response(401, ['error' => 'Kata sandi tautan bio salah.']);
+                        }
+                    }
+                    $it['clicks'] = ((int)($it['clicks'] ?? 0)) + 1;
+                    $destUrl = (string)($it['url'] ?? '');
+                    $clicks = $it['clicks'];
+                    tk_save_state($state);
+                    tk_json_response(200, ['url' => $destUrl, 'clicks' => $clicks]);
+                }
+            }
+            unset($it);
+            tk_json_response(404, ['error' => 'Item tautan bio tidak ditemukan.']);
+        }
+    }
+    unset($b);
     tk_json_response(404, ['error' => 'Profil Link-in-Bio tidak ditemukan.']);
 }
 
@@ -1289,6 +1823,7 @@ if (preg_match('#^/api/bio/([^/]+)/click$#', $routePath, $m) && $method === 'POS
 
 if (preg_match('#^/api/bio/([^/]+)$#', $routePath, $m) && $method === 'PUT') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $handle = strtolower(urldecode($m[1]));
     $body = tk_read_json_body();
     $targetHandle = $handle;
@@ -1313,9 +1848,14 @@ if (preg_match('#^/api/bio/([^/]+)$#', $routePath, $m) && $method === 'PUT') {
         }
     }
     $prev = $foundIdx >= 0 ? $state['bios'][$foundIdx] : null;
+    if ($prev && (($prev['workspaceId'] ?? 'default') !== $wsId)) {
+        tk_json_response(403, ['error' => 'Profil Link-in-Bio ini berada di ruangan lain.']);
+    }
+    $items = tk_resolve_bio_items(is_array($body['items'] ?? null) ? $body['items'] : [], $prev['items'] ?? [], $prev['ownerId'] ?? $sessionUser['username']);
     $updated = [
         'handle' => $targetHandle,
         'ownerId' => $prev['ownerId'] ?? $sessionUser['username'],
+        'workspaceId' => $wsId,
         'displayName' => trim((string)($body['displayName'] ?? $targetHandle)),
         'bio' => trim((string)($body['bio'] ?? '')),
         'theme' => (string)($body['theme'] ?? 'cobalt'),
@@ -1328,7 +1868,7 @@ if (preg_match('#^/api/bio/([^/]+)$#', $routePath, $m) && $method === 'PUT') {
             ? trim((string)$body['backgroundImageUrl'])
             : ($prev['backgroundImageUrl'] ?? ''),
         'backgroundOverlay' => (string)($body['backgroundOverlay'] ?? ($prev['backgroundOverlay'] ?? 'dark')),
-        'items' => is_array($body['items'] ?? null) ? $body['items'] : [],
+        'items' => $items,
         'createdAt' => $prev['createdAt'] ?? tk_now_iso(),
         'updatedAt' => tk_now_iso(),
     ];
@@ -1338,14 +1878,15 @@ if (preg_match('#^/api/bio/([^/]+)$#', $routePath, $m) && $method === 'PUT') {
         array_unshift($state['bios'], $updated);
     }
     tk_save_state($state);
-    tk_json_response(200, ['profile' => $updated, 'previousHandle' => $handle]);
+    tk_json_response(200, ['profile' => tk_sanitize_bio_dashboard($updated), 'previousHandle' => $handle]);
 }
 
 if (preg_match('#^/api/bio/([^/]+)$#', $routePath, $m) && $method === 'DELETE') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $handle = strtolower(urldecode($m[1]));
-    $state['bios'] = array_values(array_filter($state['bios'], static function ($b) use ($handle) {
-        return $b['handle'] !== $handle;
+    $state['bios'] = array_values(array_filter($state['bios'], static function ($b) use ($handle, $wsId) {
+        return !($b['handle'] === $handle && (($b['workspaceId'] ?? 'default') === $wsId));
     }));
     tk_save_state($state);
     tk_json_response(200, ['deleted' => true]);
@@ -1382,6 +1923,7 @@ if ($routePath === '/api/crypto-sandbox' && $method === 'POST') {
 
 if ($routePath === '/api/integrations/zapier/shorten' && $method === 'POST') {
     $requireSession();
+    $wsId = $sessionUser['workspaceId'] ?? 'default';
     $body = tk_read_json_body();
     $check = tk_validate_url((string)($body['url'] ?? ''));
     if (!$check['valid']) tk_json_response(400, ['error' => $check['error']]);
@@ -1390,6 +1932,7 @@ if ($routePath === '/api/integrations/zapier/shorten' && $method === 'POST') {
     $link = [
         'slug' => $slug,
         'ownerId' => $sessionUser['username'],
+        'workspaceId' => $wsId,
         'linkType' => 'url',
         'targetUrl' => $check['normalizedUrl'],
         'title' => '[' . ($body['source_app'] ?? 'Zapier') . '] ' . $check['host'],

@@ -34,6 +34,7 @@ import type {
   UserRole,
   WebhookConfig,
   WebhookDeliveryLog,
+  WorkspaceRoom,
 } from '../types/shortlink';
 import type { ParsedBulkRow } from '../utils/bulkImportParser';
 
@@ -250,18 +251,36 @@ export async function apiFetchTeamMembers(): Promise<TeamMember[]> {
 export async function apiAddTeamMember(
   username: string,
   password: string,
-  role: UserRole
+  role: UserRole,
+  workspaceId?: string
 ): Promise<TeamMember> {
   const res = await requestJsonWithFallback<{ member?: TeamMember }>(
     '/api/team/members',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, role }),
+      body: JSON.stringify({ username, password, role, workspaceId }),
     },
     'Gagal menambahkan anggota.'
   );
   if (!res.ok || !res.data.member) throw new Error(res.data.error || 'Gagal menambahkan anggota.');
+  return res.data.member;
+}
+
+export async function apiUpdateTeamMember(
+  username: string,
+  patch: { workspaceId?: string; role?: UserRole }
+): Promise<TeamMember> {
+  const res = await requestJsonWithFallback<{ member?: TeamMember }>(
+    `/api/team/members/${encodeURIComponent(username)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    'Gagal memperbarui data anggota.'
+  );
+  if (!res.ok || !res.data.member) throw new Error(res.data.error || 'Gagal memperbarui data anggota.');
   return res.data.member;
 }
 
@@ -272,6 +291,86 @@ export async function apiDeleteTeamMember(username: string): Promise<void> {
     'Gagal menghapus anggota.'
   );
   if (!res.ok) throw new Error(res.data.error || 'Gagal menghapus anggota.');
+}
+
+// ============================================================================
+// WORKSPACE ROOMS (SUPER ADMIN ONLY)
+// ============================================================================
+
+export async function apiFetchWorkspaces(): Promise<{
+  workspaces: WorkspaceRoom[];
+  activeWorkspaceId: string;
+}> {
+  const res = await requestJsonWithFallback<{
+    workspaces?: WorkspaceRoom[];
+    activeWorkspaceId?: string;
+  }>('/api/workspaces', {}, 'Gagal memuat daftar ruangan database.');
+  if (!res.ok) throw new Error(res.data.error || 'Gagal memuat daftar ruangan database.');
+  return {
+    workspaces: res.data.workspaces || [],
+    activeWorkspaceId: res.data.activeWorkspaceId || 'default',
+  };
+}
+
+export async function apiCreateWorkspace(payload: {
+  name: string;
+  id?: string;
+  description?: string;
+}): Promise<WorkspaceRoom> {
+  const res = await requestJsonWithFallback<{ workspace?: WorkspaceRoom }>(
+    '/api/workspaces',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    'Gagal membuat ruangan database.'
+  );
+  if (!res.ok || !res.data.workspace) throw new Error(res.data.error || 'Gagal membuat ruangan database.');
+  return res.data.workspace;
+}
+
+export async function apiUpdateWorkspace(
+  id: string,
+  payload: { name?: string; description?: string }
+): Promise<WorkspaceRoom> {
+  const res = await requestJsonWithFallback<{ workspace?: WorkspaceRoom }>(
+    `/api/workspaces/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    'Gagal memperbarui ruangan database.'
+  );
+  if (!res.ok || !res.data.workspace) throw new Error(res.data.error || 'Gagal memperbarui ruangan database.');
+  return res.data.workspace;
+}
+
+export async function apiDeleteWorkspace(id: string): Promise<void> {
+  const res = await requestJsonWithFallback(
+    `/api/workspaces/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    'Gagal menghapus ruangan database.'
+  );
+  if (!res.ok) throw new Error(res.data.error || 'Gagal menghapus ruangan database.');
+}
+
+export async function apiSwitchWorkspace(workspaceId: string): Promise<AuthSessionUser> {
+  const res = await requestJsonWithFallback<{ token?: string; user?: AuthSessionUser }>(
+    '/api/workspaces/switch',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceId }),
+    },
+    'Gagal berpindah ruangan database.'
+  );
+  if (!res.ok || !res.data.user) throw new Error(res.data.error || 'Gagal berpindah ruangan database.');
+  if (typeof res.data.token === 'string' && res.data.token) {
+    setStoredSessionToken(res.data.token);
+  }
+  return res.data.user;
 }
 
 // ============================================================================
@@ -823,6 +922,24 @@ export async function apiRecordBioClick(handle: string, itemId: string): Promise
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ itemId }),
   }).catch(() => undefined);
+}
+
+export async function apiUnlockBioItem(
+  handle: string,
+  itemId: string,
+  password: string
+): Promise<{ url: string; clicks: number }> {
+  const res = await requestJsonWithFallback<{ url?: string; clicks?: number }>(
+    `/api/bio/${encodeURIComponent(handle)}/items/${encodeURIComponent(itemId)}/unlock`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    },
+    'Kata sandi tautan bio salah.'
+  );
+  if (!res.ok || !res.data.url) throw new Error(res.data.error || 'Kata sandi tautan bio salah.');
+  return { url: res.data.url, clicks: Number(res.data.clicks || 0) };
 }
 
 export async function apiRunCryptoSandbox(payload: {

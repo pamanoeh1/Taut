@@ -1,5 +1,5 @@
 export interface BlueprintTab {
-  id: 'sql' | 'express' | 'redis' | 'php';
+  id: 'sql' | 'express' | 'redis' | 'php' | 'cloudflare';
   title: string;
   filename: string;
   language: string;
@@ -648,4 +648,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 </body>
 </html>`,
   },
+  {
+    id: 'cloudflare',
+    title: '05. Cloudflare Workers + D1 (Free Tier)',
+    filename: 'cloudflare-d1-deploy.sh',
+    language: 'bash',
+    summary:
+      'Konfigurasi siap deploy untuk Cloudflare Workers + Cloudflare D1 (SQLite Edge Free Tier) lengkap dengan wrangler.toml, worker/index.ts, dan d1/schema.sql yang sudah tersedia di proyek ini.',
+    highlights: [
+      'Gratis hingga 100.000 Workers request/hari, 5 juta D1 rows read/hari, 100 ribu D1 rows write/hari, dan 5 GB penyimpanan',
+      'File siap pakai di repo: wrangler.toml, d1/schema.sql, dan worker/index.ts (auto-seed saat pertama berjalan)',
+      'Mendukung Custom Domain langsung via Cloudflare Workers Routes / Custom Domains tanpa server VPS',
+    ],
+    code: `# ============================================================================
+# PANDUAN DEPLOY TAUTKILAT KE CLOUDFLARE WORKERS + CLOUDFLARE D1 (FREE TIER)
+# File proyek terkait yang sudah disiapkan:
+#   - wrangler.toml     -> Konfigurasi Worker, Static Assets (./dist), & Binding DB (D1)
+#   - d1/schema.sql     -> Skema SQL D1 (workspaces, accounts, links, clicks, bios, api_keys)
+#   - worker/index.ts   -> Edge API Router, PBKDF2 Auth, Geo/OS Routing, & Link Redirect
+# ============================================================================
+
+# 1. Login ke akun Cloudflare via Wrangler CLI
+npx wrangler login
+
+# 2. Buat database Cloudflare D1 (Free Tier)
+npx wrangler d1 create tautkilat-db
+
+# Catat "database_id" yang muncul di terminal, lalu tempelkan ke file wrangler.toml:
+#   [[d1_databases]]
+#   binding = "DB"
+#   database_name = "tautkilat-db"
+#   database_id = "<TEMPEL_DATABASE_ID_ANDA_DI_SINI>"
+
+# 3. Jalankan migrasi tabel SQLite D1 (remote production)
+npx wrangler d1 execute tautkilat-db --remote --file=./d1/schema.sql
+
+# (Opsional) Uji coba di D1 lokal sebelum deploy:
+# npx wrangler d1 execute tautkilat-db --local --file=./d1/schema.sql
+
+# 4. Atur rahasia signing session HMAC di Cloudflare Workers Secret
+npx wrangler secret put SESSION_SECRET
+
+# 5. Build frontend Vite (./dist) & Deploy Worker + Assets ke Cloudflare Edge
+npm run build
+npx wrangler deploy
+
+# ============================================================================
+# MENGHUBUNGKAN CUSTOM DOMAIN DI CLOUDFLARE WORKERS
+# 1. Buka Cloudflare Dashboard -> Workers & Pages -> tautkilat -> Settings -> Domains & Routes
+# 2. Klik "Add" -> "Custom Domain" -> masukkan domain Anda (misal: go.brandanda.com)
+# 3. Setelah DNS aktif, tautkan domain tersebut di Pengaturan -> Domain & SSL dalam dashboard
+# ============================================================================`,
+  },
 ];
+

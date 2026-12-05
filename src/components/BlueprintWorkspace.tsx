@@ -67,11 +67,18 @@ export const BlueprintWorkspace: React.FC = () => {
           Kode siap eksekusi untuk skema database PostgreSQL, REST API Node.js Express, Redis Cache &lt;50ms dengan
           Rate Limiting &amp; UA/IP Parser, serta file tunggal <code className="font-mono text-slate-800">security_helper.php</code> untuk cPanel InfinityFree.
         </p>
-        <div className="mt-3 p-3.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-950 max-w-3xl">
-          <strong>Panduan Deploy InfinityFree (<code className="font-mono">htdocs/</code>):</strong> Saat menjalankan{' '}
-          <code className="font-mono">npm run build</code>, folder <code className="font-mono">dist/</code> otomatis menyertakan{' '}
-          <code className="font-mono">dist/api/index.php</code> (PHP 7.4/8.x) dan <code className="font-mono">dist/.htaccess</code>{' '}
-          agar login dan penyimpanan server PHP langsung berjalan di InfinityFree tanpa Node.js.
+        <div className="mt-3 p-3.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-950 max-w-3xl space-y-1">
+          <p>
+            <strong>Deploy Cloudflare Workers + D1 (Free Tier):</strong> File{' '}
+            <code className="font-mono">wrangler.toml</code>, <code className="font-mono">d1/schema.sql</code>, dan{' '}
+            <code className="font-mono">worker/index.ts</code> sudah tersedia di proyek. Pilih tab{' '}
+            <strong>05. Cloudflare Workers + D1</strong> di bawah untuk langkah eksekusi CLI.
+          </p>
+          <p>
+            <strong>Deploy InfinityFree (<code className="font-mono">htdocs/</code>):</strong> Saat menjalankan{' '}
+            <code className="font-mono">npm run build</code>, folder <code className="font-mono">dist/</code> otomatis menyertakan{' '}
+            <code className="font-mono">dist/api/index.php</code> dan <code className="font-mono">dist/.htaccess</code>.
+          </p>
         </div>
       </div>
 
@@ -83,6 +90,7 @@ export const BlueprintWorkspace: React.FC = () => {
             express: '02. REST API Express',
             redis: '03. Redis Cache & Rate Limit',
             php: '04. PHP InfinityFree (AES-256 & Bcrypt)',
+            cloudflare: '05. Cloudflare Workers + D1 (Free Tier)',
           };
           return (
             <button

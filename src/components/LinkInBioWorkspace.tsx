@@ -8,6 +8,7 @@ import {
   Globe,
   ImagePlus,
   LayoutTemplate,
+  Lock,
   Pencil,
   Plus,
   QrCode,
@@ -106,12 +107,13 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
   onOpenQr,
   onRecordClick,
 }) => {
-  const profile =
+  const hasProfiles = profiles.length > 0;
+  const profile: BioProfile =
     profiles.find((p) => p.handle === activeHandle) ||
     profiles[0] || {
-      handle: 'nusantarastudio',
-      ownerId: 'admin',
-      displayName: 'Nadia Pratama — Nusantara Studio',
+      handle: '',
+      ownerId: '',
+      displayName: '',
       bio: '',
       theme: 'cobalt' as BioTheme,
       templateId: 'minimal-card' as BioTemplateId,
@@ -120,8 +122,8 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
       backgroundImageUrl: '',
       backgroundOverlay: 'dark' as BioBackgroundOverlay,
       items: [],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: '',
+      updatedAt: '',
     };
 
   // Profile editor fields
@@ -150,10 +152,13 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
   const [newTitle, setNewTitle] = useState('');
   const [newUrl, setNewUrl] = useState('');
   const [newBadge, setNewBadge] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editItemTitle, setEditItemTitle] = useState('');
   const [editItemUrl, setEditItemUrl] = useState('');
   const [editItemBadge, setEditItemBadge] = useState('');
+  const [editItemPassword, setEditItemPassword] = useState('');
+  const [editItemClearPassword, setEditItemClearPassword] = useState(false);
 
   // Status / upload state
   const [itemError, setItemError] = useState<string | null>(null);
@@ -290,6 +295,7 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
       setItemError(urlCheck.error || 'URL tautan bio tidak valid.');
       return;
     }
+    const trimmedPassword = newPassword.trim();
     const nowIso = new Date().toISOString();
     const entry: BioLinkEntry = {
       id: `bio-${Date.now()}`,
@@ -297,6 +303,9 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
       title: newTitle.trim().slice(0, 80),
       url: urlCheck.normalizedUrl,
       badge: newBadge.trim().slice(0, 32) || undefined,
+      hasPassword: Boolean(trimmedPassword),
+      password: trimmedPassword || undefined,
+      clearPassword: false,
       order: items.length,
       clicks: 0,
       isActive: true,
@@ -307,6 +316,7 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
     setNewTitle('');
     setNewUrl('');
     setNewBadge('');
+    setNewPassword('');
   };
 
   const startEditItem = (item: BioLinkEntry) => {
@@ -315,6 +325,8 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
     setEditItemTitle(item.title);
     setEditItemUrl(item.url);
     setEditItemBadge(item.badge || '');
+    setEditItemPassword('');
+    setEditItemClearPassword(false);
   };
 
   const commitEditItem = (id: string) => {
@@ -328,6 +340,7 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
       setItemError(check.error || 'URL tautan bio tidak valid.');
       return;
     }
+    const nextPwd = editItemPassword.trim();
     setItems((prev) =>
       prev.map((it) =>
         it.id === id
@@ -336,12 +349,21 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
               title: editItemTitle.trim().slice(0, 80),
               url: check.normalizedUrl,
               badge: editItemBadge.trim().slice(0, 32) || undefined,
+              hasPassword: editItemClearPassword
+                ? false
+                : nextPwd
+                ? true
+                : Boolean(it.hasPassword),
+              password: editItemClearPassword ? undefined : nextPwd || it.password,
+              clearPassword: editItemClearPassword ? true : false,
               updatedAt: new Date().toISOString(),
             }
           : it
       )
     );
     setEditingItemId(null);
+    setEditItemPassword('');
+    setEditItemClearPassword(false);
   };
 
   const handleMove = (idx: number, dir: -1 | 1) => {
@@ -428,35 +450,37 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleCopyPublicUrl}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
-          >
-            {copiedBioUrl ? <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
-            <span>{copiedBioUrl ? 'URL Disalin' : customDomain ? `${customDomain}/u/${profile.handle}` : `/u/${profile.handle}`}</span>
-          </button>
+        {hasProfiles && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyPublicUrl}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
+            >
+              {copiedBioUrl ? <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+              <span>{copiedBioUrl ? 'URL Disalin' : customDomain ? `${customDomain}/u/${profile.handle}` : `/u/${profile.handle}`}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => onOpenQr(`bio-${profile.handle}`, publicBioUrl)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
-          >
-            <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>QR Bio</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => onOpenQr(`bio-${profile.handle}`, publicBioUrl)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
+            >
+              <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>QR Bio</span>
+            </button>
 
-          <a
-            href={`/u/${profile.handle}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-800 hover:bg-blue-900 rounded-lg whitespace-nowrap shrink-0"
-          >
-            <span>Buka Halaman</span>
-            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-          </a>
-        </div>
+            <a
+              href={`/u/${profile.handle}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-800 hover:bg-blue-900 rounded-lg whitespace-nowrap shrink-0"
+            >
+              <span>Buka Halaman</span>
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            </a>
+          </div>
+        )}
       </div>
 
       {/* Multi-Profile Switcher & Create Unlimited Bio Pages */}
@@ -587,6 +611,25 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
         )}
       </section>
 
+      {!hasProfiles ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+          <p className="text-sm font-medium text-slate-800">Belum ada halaman Link in Bio di ruangan database ini.</p>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            Klik tombol &ldquo;Halaman Bio Baru&rdquo; di atas untuk membuat micro-landing Link in Bio pertama Anda di ruangan aktif.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setShowNewBioForm(true);
+              setNewBioError(null);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-800 hover:bg-blue-900 rounded-lg"
+          >
+            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Buat Halaman Bio Pertama</span>
+          </button>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Editor */}
         <div className="lg:col-span-7 space-y-6">
@@ -865,23 +908,23 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleAddItem} className="grid grid-cols-1 sm:grid-cols-12 gap-3 pb-4 border-b border-slate-200">
+            <form onSubmit={handleAddItem} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pb-4 border-b border-slate-200 items-end">
               <div className="sm:col-span-4">
-                <label htmlFor="new-bio-title" className="sr-only">
-                  Judul tautan baru
+                <label htmlFor="new-bio-title" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Judul Tombol
                 </label>
                 <input
                   id="new-bio-title"
                   type="text"
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="Judul tombol"
+                  placeholder="Katalog / Dokumen VIP"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-800"
                 />
               </div>
               <div className="sm:col-span-4">
-                <label htmlFor="new-bio-url" className="sr-only">
-                  URL tautan baru
+                <label htmlFor="new-bio-url" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  URL Tujuan
                 </label>
                 <input
                   id="new-bio-url"
@@ -892,20 +935,34 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-800"
                 />
               </div>
-              <div className="sm:col-span-2">
-                <label htmlFor="new-bio-badge" className="sr-only">
-                  Label opsional
+              <div className="sm:col-span-4">
+                <label htmlFor="new-bio-badge" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Label (Opsional)
                 </label>
                 <input
                   id="new-bio-badge"
                   type="text"
                   value={newBadge}
                   onChange={(e) => setNewBadge(e.target.value)}
-                  placeholder="Promo/Baru"
+                  placeholder="Promo / Baru"
                   className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-800"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div className="sm:col-span-9">
+                <label htmlFor="new-bio-password" className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 mb-1">
+                  <Lock className="w-3 h-3 text-slate-500" aria-hidden="true" />
+                  <span>Proteksi Password (Opsional)</span>
+                </label>
+                <input
+                  id="new-bio-password"
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Kosongkan jika link bio terbuka untuk umum"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-800"
+                />
+              </div>
+              <div className="sm:col-span-3">
                 <button
                   type="submit"
                   className="w-full inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg whitespace-nowrap"
@@ -971,14 +1028,45 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
                             <X className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
+                        <div className="sm:col-span-12 flex flex-col sm:flex-row sm:items-center gap-2.5 pt-2 border-t border-slate-200">
+                          <input
+                            type="password"
+                            value={editItemPassword}
+                            disabled={editItemClearPassword}
+                            onChange={(e) => setEditItemPassword(e.target.value)}
+                            placeholder={
+                              item.hasPassword
+                                ? 'Kata sandi baru (biarkan kosong agar tetap)'
+                                : 'Tambah proteksi password (opsional)'
+                            }
+                            aria-label="Kata sandi proteksi tautan bio"
+                            className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-100"
+                          />
+                          {item.hasPassword && (
+                            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 whitespace-nowrap cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editItemClearPassword}
+                                onChange={(e) => setEditItemClearPassword(e.target.checked)}
+                              />
+                              <span>Hapus proteksi password</span>
+                            </label>
+                          )}
+                        </div>
                       </div>
                     ) : (
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium text-slate-900 truncate">
-                            {item.title}
+                          <div className="flex items-center flex-wrap gap-1.5 text-sm font-medium text-slate-900">
+                            <span className="truncate">{item.title}</span>
                             {item.badge && (
-                              <span className="ml-2 text-[11px] font-mono text-blue-800">[{item.badge}]</span>
+                              <span className="text-[11px] font-mono text-blue-800">[{item.badge}]</span>
+                            )}
+                            {item.hasPassword && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded">
+                                <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                                <span>Terproteksi</span>
+                              </span>
                             )}
                           </div>
                           <div className="text-xs text-slate-500 font-mono truncate">{item.url}</div>
@@ -1095,7 +1183,10 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
                       onClick={() => onRecordClick(profile.handle, item.id)}
                       className={`p-3 text-left text-xs font-semibold rounded-xl transition-colors flex flex-col justify-between min-h-20 ${activeTheme.buttonCls}`}
                     >
-                      <span className="line-clamp-2">{item.title}</span>
+                      <span className="line-clamp-2">
+                        {item.hasPassword && <Lock className="w-3 h-3 inline-block mr-1 -mt-0.5" aria-hidden="true" />}
+                        {item.title}
+                      </span>
                       <span className="text-[10px] opacity-75 font-mono mt-1">{item.badge || 'Buka'}</span>
                     </a>
                   ))}
@@ -1112,7 +1203,10 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
                       className={`flex items-center justify-between gap-2 w-full px-4 py-3 text-left text-xs font-semibold rounded-xl transition-colors ${activeTheme.buttonCls}`}
                     >
                       <div className="min-w-0">
-                        <div className="truncate">{item.title}</div>
+                        <div className="truncate flex items-center gap-1.5">
+                          {item.hasPassword && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                          <span>{item.title}</span>
+                        </div>
                         {item.badge && (
                           <div className="text-[10px] opacity-80 font-mono mt-0.5">{item.badge}</div>
                         )}
@@ -1130,9 +1224,10 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={() => onRecordClick(profile.handle, item.id)}
-                      className={`block w-full px-4 py-3 text-center text-sm font-semibold rounded-xl transition-colors ${activeTheme.buttonCls}`}
+                      className={`flex items-center justify-center gap-1.5 w-full px-4 py-3 text-center text-sm font-semibold rounded-xl transition-colors ${activeTheme.buttonCls}`}
                     >
-                      {templateId === 'dark-terminal' ? `> ${item.title}` : item.title}
+                      {item.hasPassword && <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                      <span>{templateId === 'dark-terminal' ? `> ${item.title}` : item.title}</span>
                     </a>
                   ))}
                 </div>
@@ -1141,6 +1236,7 @@ export const LinkInBioWorkspace: React.FC<LinkInBioWorkspaceProps> = ({
           </div>
         </aside>
       </div>
+      )}
     </div>
   );
 };

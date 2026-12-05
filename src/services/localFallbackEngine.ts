@@ -11,6 +11,16 @@ import {
   screenUrlSafety,
   validateSlug,
 } from '../utils/urlSecurity';
+import {
+  canManageWorkspaces,
+  DEFAULT_WORKSPACE_ID,
+  DEFAULT_WORKSPACE_NAME,
+  filterByWorkspace,
+  maskProtectedBioProfileForPublic,
+  resolveEffectiveWorkspaceId,
+  sanitizeBioProfileForDashboard,
+  validateWorkspaceInput,
+} from '../utils/workspaceIsolation';
 import type {
   AccountSettings,
   AnalyticsSummary,
@@ -27,6 +37,7 @@ import type {
   UserRole,
   WebhookConfig,
   WebhookDeliveryLog,
+  WorkspaceRoom,
 } from '../types/shortlink';
 
 const STORAGE_KEY = 'tautkilat_fallback_store_v1';
@@ -36,13 +47,15 @@ interface FallbackAccount {
   username: string;
   passwordHash: string;
   role: UserRole;
+  workspaceId: string;
   createdAt: string;
   updatedAt: string;
 }
 
 interface FallbackState {
+  workspaces: WorkspaceRoom[];
   accounts: FallbackAccount[];
-  settings: AccountSettings;
+  settingsByWorkspace: Record<string, AccountSettings>;
   apiKeys: ApiKeyEntry[];
   webhooks: WebhookConfig[];
   webhookLogs: WebhookDeliveryLog[];
@@ -158,17 +171,20 @@ function decodeBase64Url(input: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-function createLocalToken(username: string, role: UserRole): string {
+function createLocalToken(username: string, role: UserRole, workspaceId: string): string {
   const payload = {
     username,
     role,
+    workspaceId: workspaceId || DEFAULT_WORKSPACE_ID,
     exp: Date.now() + 7 * 86_400_000,
     mode: 'local',
   };
   return `tklocal.${encodeBase64Url(JSON.stringify(payload))}`;
 }
 
-function verifyLocalToken(token: string): { username: string; role: UserRole } | null {
+function verifyLocalToken(
+  token: string
+): { username: string; role: UserRole; workspaceId: string } | null {
   if (!token) return null;
   const parts = token.split('.');
   if (parts.length === 2 && parts[0] === 'tklocal') {
@@ -176,7 +192,11 @@ function verifyLocalToken(token: string): { username: string; role: UserRole } |
       const parsed = JSON.parse(decodeBase64Url(parts[1]));
       if (!parsed?.username || !parsed?.role || typeof parsed.exp !== 'number') return null;
       if (parsed.exp <= Date.now()) return null;
-      return { username: String(parsed.username), role: parsed.role as UserRole };
+      return {
+        username: String(parsed.username),
+        role: parsed.role as UserRole,
+        workspaceId: String(parsed.workspaceId || DEFAULT_WORKSPACE_ID),
+      };
     } catch {
       return null;
     }
@@ -355,45 +375,146 @@ async function createSeedFallbackState(): Promise<FallbackState> {
     },
   ];
 
+  const nowIso = new Date(now - 30 * dayMs).toISOString();
   return {
+    workspaces: [
+      {
+        id: DEFAULT_WORKSPACE_ID,
+        name: DEFAULT_WORKSPACE_NAME,
+        description: 'Ruangan database utama bawaan sistem',
+        createdBy: 'admin',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
     accounts: [
       {
         username: 'admin',
         passwordHash: adminHash,
         role: 'super_admin',
-        createdAt: new Date(now - 30 * dayMs).toISOString(),
-        updatedAt: new Date(now - 30 * dayMs).toISOString(),
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        createdAt: nowIso,
+        updatedAt: nowIso,
       },
     ],
-    settings: {
-      activeDomain: '',
-      customDomains: [],
-      zapierHookSecret: `tk_zap_${randomHex(12)}`,
+    settingsByWorkspace: {
+      [DEFAULT_WORKSPACE_ID]: {
+        activeDomain: '',
+        customDomains: [],
+        zapierHookSecret: `tk_zap_${randomHex(12)}`,
+      },
     },
     apiKeys: [],
     webhooks: [],
     webhookLogs: [],
-    links,
-    clicks: seedSamples.map((s, i) => ({ ...s, id: `seed-click-${i + 1}` })),
-    bios,
+    links: links.map((l) => ({ ...l, workspaceId: DEFAULT_WORKSPACE_ID })),
+    clicks: seedSamples.map((s, i) => ({
+      ...s,
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      id: `seed-click-${i + 1}`,
+    })),
+    bios: bios.map((b) => ({ ...b, workspaceId: DEFAULT_WORKSPACE_ID })),
   };
+}
+
+function getWorkspaceSettings(state: FallbackState, workspaceId: string): AccountSettings {
+  const key = workspaceId || DEFAULT_WORKSPACE_ID;
+  if (!state.settingsByWorkspace[key]) {
+    state.settingsByWorkspace[key] = {
+      activeDomain: '',
+      customDomains: [],
+      zapierHookSecret: `tk_zap_${randomHex(12)}`,
+    };
+  }
+  return state.settingsByWorkspace[key];
+}
+
+function getWorkspaceName(state: FallbackState, workspaceId: string): string {
+  return (
+    state.workspaces.find((w) => w.id === workspaceId)?.name ||
+    (workspaceId === DEFAULT_WORKSPACE_ID ? DEFAULT_WORKSPACE_NAME : workspaceId)
+  );
 }
 
 async function loadState(): Promise<FallbackState> {
   const raw = readRawStorage(STORAGE_KEY);
   if (raw) {
     try {
-      const parsed = JSON.parse(raw) as Partial<FallbackState>;
+      const parsed = JSON.parse(raw) as Partial<FallbackState> & { settings?: AccountSettings };
       if (Array.isArray(parsed.accounts) && Array.isArray(parsed.links) && Array.isArray(parsed.bios)) {
+        const nowIso = new Date().toISOString();
+        const workspaces: WorkspaceRoom[] =
+          Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0
+            ? parsed.workspaces
+            : [
+                {
+                  id: DEFAULT_WORKSPACE_ID,
+                  name: DEFAULT_WORKSPACE_NAME,
+                  description: 'Ruangan database utama bawaan sistem',
+                  createdBy: 'admin',
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                },
+              ];
+        if (!workspaces.some((w) => w.id === DEFAULT_WORKSPACE_ID)) {
+          workspaces.unshift({
+            id: DEFAULT_WORKSPACE_ID,
+            name: DEFAULT_WORKSPACE_NAME,
+            description: 'Ruangan database utama bawaan sistem',
+            createdBy: 'admin',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+        const validWsIds = new Set(workspaces.map((w) => w.id));
+        const settingsByWorkspace: Record<string, AccountSettings> =
+          parsed.settingsByWorkspace && typeof parsed.settingsByWorkspace === 'object'
+            ? { ...parsed.settingsByWorkspace }
+            : {};
+        if (!settingsByWorkspace[DEFAULT_WORKSPACE_ID]) {
+          settingsByWorkspace[DEFAULT_WORKSPACE_ID] = parsed.settings || {
+            activeDomain: '',
+            customDomains: [],
+            zapierHookSecret: `tk_zap_${randomHex(12)}`,
+          };
+        }
         return {
-          accounts: parsed.accounts,
-          settings: parsed.settings || { activeDomain: '', customDomains: [], zapierHookSecret: `tk_zap_${randomHex(12)}` },
-          apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [],
-          webhooks: Array.isArray(parsed.webhooks) ? parsed.webhooks : [],
-          webhookLogs: Array.isArray(parsed.webhookLogs) ? parsed.webhookLogs : [],
-          links: parsed.links,
-          clicks: Array.isArray(parsed.clicks) ? parsed.clicks : [],
-          bios: parsed.bios,
+          workspaces,
+          accounts: parsed.accounts.map((a) => ({
+            ...a,
+            workspaceId:
+              a.workspaceId && validWsIds.has(a.workspaceId) ? a.workspaceId : DEFAULT_WORKSPACE_ID,
+          })),
+          settingsByWorkspace,
+          apiKeys: Array.isArray(parsed.apiKeys)
+            ? parsed.apiKeys.map((k) => ({ ...k, workspaceId: k.workspaceId || DEFAULT_WORKSPACE_ID }))
+            : [],
+          webhooks: Array.isArray(parsed.webhooks)
+            ? parsed.webhooks.map((w) => ({ ...w, workspaceId: w.workspaceId || DEFAULT_WORKSPACE_ID }))
+            : [],
+          webhookLogs: Array.isArray(parsed.webhookLogs)
+            ? parsed.webhookLogs.map((wl) => ({
+                ...wl,
+                workspaceId: wl.workspaceId || DEFAULT_WORKSPACE_ID,
+              }))
+            : [],
+          links: parsed.links.map((l) => ({
+            ...l,
+            workspaceId:
+              l.workspaceId && validWsIds.has(l.workspaceId) ? l.workspaceId : DEFAULT_WORKSPACE_ID,
+          })),
+          clicks: Array.isArray(parsed.clicks)
+            ? parsed.clicks.map((c) => ({
+                ...c,
+                workspaceId:
+                  c.workspaceId && validWsIds.has(c.workspaceId) ? c.workspaceId : DEFAULT_WORKSPACE_ID,
+              }))
+            : [],
+          bios: parsed.bios.map((b) => ({
+            ...b,
+            workspaceId:
+              b.workspaceId && validWsIds.has(b.workspaceId) ? b.workspaceId : DEFAULT_WORKSPACE_ID,
+          })),
         };
       }
     } catch {
@@ -414,28 +535,45 @@ function resolveSessionUser(state: FallbackState, token: string): AuthSessionUse
   if (!verified) return null;
   const account = state.accounts.find((a) => a.username === verified.username);
   if (!account) return null;
+  const candidateWs = resolveEffectiveWorkspaceId(account, verified.workspaceId);
+  const effectiveWs = state.workspaces.some((w) => w.id === candidateWs)
+    ? candidateWs
+    : account.workspaceId || DEFAULT_WORKSPACE_ID;
   return {
     username: account.username,
     role: account.role,
+    workspaceId: effectiveWs,
+    workspaceName: getWorkspaceName(state, effectiveWs),
     createdAt: account.createdAt,
   };
 }
 
-function resolveCustomDomain(state: FallbackState, requestedDomain: unknown): string {
+function resolveCustomDomain(
+  state: FallbackState,
+  workspaceId: string,
+  requestedDomain: unknown
+): string {
+  const wsSettings = getWorkspaceSettings(state, workspaceId);
   const raw = typeof requestedDomain === 'string' ? requestedDomain.trim().toLowerCase() : '';
-  if (!raw) return state.settings.activeDomain || '';
+  if (!raw) return wsSettings.activeDomain || '';
   if (raw === 'default' || raw === 'system') return '';
   const check = normalizeAndValidateDomain(raw);
-  return check.valid ? check.domain : state.settings.activeDomain || '';
+  return check.valid ? check.domain : wsSettings.activeDomain || '';
 }
 
-function computeAnalytics(state: FallbackState, filterSlug?: string): AnalyticsSummary {
+function computeAnalytics(
+  state: FallbackState,
+  workspaceId: string,
+  filterSlug?: string
+): AnalyticsSummary {
+  const wsLinks = filterByWorkspace(state.links, workspaceId);
+  const wsClicks = filterByWorkspace(state.clicks, workspaceId);
   const relevantLinks = filterSlug
-    ? state.links.filter((l) => l.slug === filterSlug)
-    : state.links;
+    ? wsLinks.filter((l) => l.slug === filterSlug)
+    : wsLinks;
   const relevantClicks = filterSlug
-    ? state.clicks.filter((c) => c.slug === filterSlug)
-    : state.clicks;
+    ? wsClicks.filter((c) => c.slug === filterSlug)
+    : wsClicks;
 
   const totalLinkClicks = relevantLinks.reduce((s, l) => s + l.clickCount, 0);
   const totalClicks = Math.max(totalLinkClicks, relevantClicks.length);
@@ -573,12 +711,15 @@ export async function handleFallbackRequest(
     if (!account || !(await verifySaltedPassword(password, account.passwordHash))) {
       return authError(401, 'Username atau kata sandi salah.');
     }
-    const newToken = createLocalToken(account.username, account.role);
+    const wsId = account.workspaceId || DEFAULT_WORKSPACE_ID;
+    const newToken = createLocalToken(account.username, account.role, wsId);
     return ok({
       token: newToken,
       user: {
         username: account.username,
         role: account.role,
+        workspaceId: wsId,
+        workspaceName: getWorkspaceName(state, wsId),
         createdAt: account.createdAt,
       },
     });
@@ -608,6 +749,98 @@ export async function handleFallbackRequest(
     return ok({ ok: true, message: 'Kata sandi berhasil diperbarui.' });
   }
 
+  // 1b. Workspaces ("Ruangan / Database") — Super Admin Only
+  if (pathname === '/api/workspaces' && verb === 'GET') {
+    if (!user) return authError(401, 'Silakan login terlebih dahulu.');
+    if (!canManageWorkspaces(user.role)) {
+      return authError(403, 'Akses ditolak: hanya Super Admin yang dapat mengelola ruangan.');
+    }
+    const workspaces = state.workspaces.map((ws) => ({
+      ...ws,
+      memberCount: state.accounts.filter((a) => (a.workspaceId || DEFAULT_WORKSPACE_ID) === ws.id).length,
+      linkCount: filterByWorkspace(state.links, ws.id).length,
+      bioCount: filterByWorkspace(state.bios, ws.id).length,
+    }));
+    return ok({ workspaces });
+  }
+
+  if (pathname === '/api/workspaces' && verb === 'POST') {
+    if (!user) return authError(401, 'Silakan login terlebih dahulu.');
+    if (!canManageWorkspaces(user.role)) {
+      return authError(403, 'Akses ditolak: hanya Super Admin yang dapat membuat ruangan.');
+    }
+    const check = validateWorkspaceInput(String(body.name || ''), body.id ? String(body.id) : undefined);
+    if (!check.valid) return authError(400, check.error || 'Nama ruangan tidak valid.');
+    if (state.workspaces.some((w) => w.id === check.id)) {
+      return authError(409, `Ruangan "${check.id}" sudah tersedia.`);
+    }
+    const nowIso = new Date().toISOString();
+    const ws: WorkspaceRoom = {
+      id: check.id,
+      name: check.name,
+      description: String(body.description || '').trim().slice(0, 160),
+      createdBy: user.username,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    state.workspaces.push(ws);
+    getWorkspaceSettings(state, ws.id);
+    saveState(state);
+    return ok({ workspace: { ...ws, memberCount: 0, linkCount: 0, bioCount: 0 } }, 201);
+  }
+
+  if (pathname === '/api/workspaces/switch' && verb === 'POST') {
+    if (!user) return authError(401, 'Silakan login terlebih dahulu.');
+    if (!canManageWorkspaces(user.role)) {
+      return authError(403, 'Akses ditolak: hanya Super Admin yang dapat berpindah ruangan.');
+    }
+    const targetId = String(body.workspaceId || '').trim().toLowerCase();
+    const ws = state.workspaces.find((w) => w.id === targetId);
+    if (!ws) return authError(404, 'Ruangan tidak ditemukan.');
+    const nextToken = createLocalToken(user.username, user.role, ws.id);
+    return ok({
+      token: nextToken,
+      user: { ...user, workspaceId: ws.id, workspaceName: ws.name },
+    });
+  }
+
+  const wsItemMatch = pathname.match(/^\/api\/workspaces\/([^/]+)$/);
+  if (wsItemMatch && (verb === 'PATCH' || verb === 'DELETE')) {
+    if (!user) return authError(401, 'Silakan login terlebih dahulu.');
+    if (!canManageWorkspaces(user.role)) {
+      return authError(403, 'Akses ditolak: hanya Super Admin yang dapat mengubah ruangan.');
+    }
+    const wsId = decodeURIComponent(wsItemMatch[1]).toLowerCase();
+    if (verb === 'PATCH') {
+      const ws = state.workspaces.find((w) => w.id === wsId);
+      if (!ws) return authError(404, 'Ruangan tidak ditemukan.');
+      const cleanName = String(body.name || '').trim();
+      if (cleanName.length < 2 || cleanName.length > 60) {
+        return authError(400, 'Nama ruangan harus 2–60 karakter.');
+      }
+      ws.name = cleanName;
+      if (typeof body.description === 'string') ws.description = body.description.trim().slice(0, 160);
+      ws.updatedAt = new Date().toISOString();
+      saveState(state);
+      return ok({ workspace: ws });
+    }
+    if (wsId === DEFAULT_WORKSPACE_ID) return authError(400, 'Ruangan utama bawaan sistem tidak dapat dihapus.');
+    if (wsId === user.workspaceId) return authError(400, 'Pindah ke ruangan lain terlebih dahulu.');
+    if (state.accounts.some((a) => (a.workspaceId || DEFAULT_WORKSPACE_ID) === wsId)) {
+      return authError(400, 'Pindahkan semua anggota dari ruangan ini terlebih dahulu.');
+    }
+    state.workspaces = state.workspaces.filter((w) => w.id !== wsId);
+    state.links = state.links.filter((l) => (l.workspaceId || DEFAULT_WORKSPACE_ID) !== wsId);
+    state.clicks = state.clicks.filter((c) => (c.workspaceId || DEFAULT_WORKSPACE_ID) !== wsId);
+    state.bios = state.bios.filter((b) => (b.workspaceId || DEFAULT_WORKSPACE_ID) !== wsId);
+    state.apiKeys = state.apiKeys.filter((k) => (k.workspaceId || DEFAULT_WORKSPACE_ID) !== wsId);
+    state.webhooks = state.webhooks.filter((w) => (w.workspaceId || DEFAULT_WORKSPACE_ID) !== wsId);
+    state.webhookLogs = state.webhookLogs.filter((wl) => (wl.workspaceId || DEFAULT_WORKSPACE_ID) !== wsId);
+    delete state.settingsByWorkspace[wsId];
+    saveState(state);
+    return ok({ deleted: true });
+  }
+
   // 2. Team management
   if (pathname === '/api/team/members' && verb === 'GET') {
     if (!user) return authError(401, 'Silakan login terlebih dahulu.');
@@ -615,6 +848,8 @@ export async function handleFallbackRequest(
     const members: TeamMember[] = state.accounts.map((a) => ({
       username: a.username,
       role: a.role,
+      workspaceId: a.workspaceId || DEFAULT_WORKSPACE_ID,
+      workspaceName: getWorkspaceName(state, a.workspaceId || DEFAULT_WORKSPACE_ID),
       createdAt: a.createdAt,
       updatedAt: a.updatedAt,
     }));
@@ -627,6 +862,9 @@ export async function handleFallbackRequest(
     const username = String(body.username || '').trim().toLowerCase();
     const password = String(body.password || '');
     const role: UserRole = body.role === 'super_admin' ? 'super_admin' : 'member';
+    const targetWsId = String(body.workspaceId || user.workspaceId || DEFAULT_WORKSPACE_ID)
+      .trim()
+      .toLowerCase();
     if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
       return authError(400, 'Username harus 3–32 karakter (huruf kecil, angka, titik, garis bawah, atau strip).');
     }
@@ -636,11 +874,16 @@ export async function handleFallbackRequest(
     if (state.accounts.some((a) => a.username === username)) {
       return authError(409, `Username "${username}" sudah terdaftar.`);
     }
+    const ws = state.workspaces.find((w) => w.id === targetWsId);
+    if (!ws) {
+      return authError(404, 'Ruangan/database yang dipilih tidak ditemukan.');
+    }
     const nowIso = new Date().toISOString();
     state.accounts.push({
       username,
       passwordHash: await hashSaltedPassword(password),
       role,
+      workspaceId: ws.id,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
@@ -650,6 +893,8 @@ export async function handleFallbackRequest(
         member: {
           username,
           role,
+          workspaceId: ws.id,
+          workspaceName: ws.name,
           createdAt: nowIso,
           updatedAt: nowIso,
         },
@@ -658,11 +903,44 @@ export async function handleFallbackRequest(
     );
   }
 
-  const teamDeleteMatch = pathname.match(/^\/api\/team\/members\/([^/]+)$/);
-  if (teamDeleteMatch && verb === 'DELETE') {
+  const teamMemberMatch = pathname.match(/^\/api\/team\/members\/([^/]+)$/);
+  if (teamMemberMatch && verb === 'PATCH') {
     if (!user) return authError(401, 'Silakan login terlebih dahulu.');
     if (user.role !== 'super_admin') return authError(403, 'Akses ditolak: hanya Super Admin yang dapat mengelola anggota.');
-    const target = decodeURIComponent(teamDeleteMatch[1]).toLowerCase();
+    const target = decodeURIComponent(teamMemberMatch[1]).toLowerCase();
+    const account = state.accounts.find((a) => a.username === target);
+    if (!account) return authError(404, 'Anggota tidak ditemukan.');
+    const nextWsId = body.workspaceId
+      ? String(body.workspaceId).trim().toLowerCase()
+      : account.workspaceId || DEFAULT_WORKSPACE_ID;
+    const ws = state.workspaces.find((w) => w.id === nextWsId);
+    if (!ws) return authError(404, 'Ruangan tujuan tidak ditemukan.');
+    const nextRole: UserRole =
+      body.role === 'super_admin' || body.role === 'member' ? body.role : account.role;
+    if (account.role === 'super_admin' && nextRole !== 'super_admin') {
+      const superAdmins = state.accounts.filter((a) => a.role === 'super_admin').length;
+      if (superAdmins <= 1) return authError(400, 'Minimal harus tersisa satu Super Admin aktif.');
+    }
+    account.workspaceId = ws.id;
+    account.role = nextRole;
+    account.updatedAt = new Date().toISOString();
+    saveState(state);
+    return ok({
+      member: {
+        username: account.username,
+        role: account.role,
+        workspaceId: account.workspaceId,
+        workspaceName: ws.name,
+        createdAt: account.createdAt,
+        updatedAt: account.updatedAt,
+      },
+    });
+  }
+
+  if (teamMemberMatch && verb === 'DELETE') {
+    if (!user) return authError(401, 'Silakan login terlebih dahulu.');
+    if (user.role !== 'super_admin') return authError(403, 'Akses ditolak: hanya Super Admin yang dapat mengelola anggota.');
+    const target = decodeURIComponent(teamMemberMatch[1]).toLowerCase();
     if (target === user.username) {
       return authError(400, 'Super Admin tidak dapat menghapus akunnya sendiri yang sedang aktif.');
     }
@@ -677,7 +955,7 @@ export async function handleFallbackRequest(
     return ok({ ok: true });
   }
 
-  // 3. Scanner status & Domains
+  // 3. Scanner status & Domains (Workspace Scoped)
   if (pathname === '/api/security/scanner-status' && verb === 'GET') {
     return ok({
       heuristic: true,
@@ -689,30 +967,32 @@ export async function handleFallbackRequest(
 
   if (pathname === '/api/settings/domains' && verb === 'GET') {
     if (!user) return authError(401, 'Sesi tidak valid atau telah berakhir.');
-    return ok({ settings: state.settings });
+    return ok({ settings: getWorkspaceSettings(state, user.workspaceId) });
   }
 
   if (pathname === '/api/settings/domains' && verb === 'POST') {
     if (!user) return authError(401, 'Sesi tidak valid atau telah berakhir.');
     const check = normalizeAndValidateDomain(String(body.domain || ''));
     if (!check.valid) return authError(400, check.error || 'Domain tidak valid.');
+    const settings = getWorkspaceSettings(state, user.workspaceId);
     const tier: DomainPlanTier = body.planTier === 'paid' ? 'paid' : 'free';
-    const existing = state.settings.customDomains.find((d) => d.domain === check.domain);
+    const existing = settings.customDomains.find((d) => d.domain === check.domain);
     if (!existing) {
-      state.settings.customDomains.unshift(buildCustomDomainConfig(check.domain, tier));
+      settings.customDomains.unshift(buildCustomDomainConfig(check.domain, tier));
     } else {
       existing.planTier = tier;
     }
-    if (body.setAsDefault !== false) state.settings.activeDomain = check.domain;
+    if (body.setAsDefault !== false) settings.activeDomain = check.domain;
     saveState(state);
-    return ok({ settings: state.settings }, 201);
+    return ok({ settings }, 201);
   }
 
   const domainVerifyMatch = pathname.match(/^\/api\/settings\/domains\/([^/]+)\/verify$/);
   if (domainVerifyMatch && verb === 'POST') {
     if (!user) return authError(401, 'Sesi tidak valid.');
     const targetDomain = decodeURIComponent(domainVerifyMatch[1]).toLowerCase();
-    const found = state.settings.customDomains.find((d) => d.domain === targetDomain);
+    const settings = getWorkspaceSettings(state, user.workspaceId);
+    const found = settings.customDomains.find((d) => d.domain === targetDomain);
     if (!found) return authError(404, 'Domain tidak ditemukan.');
     found.lastCheckedAt = new Date().toISOString();
     found.verified = true;
@@ -721,37 +1001,39 @@ export async function handleFallbackRequest(
       ? 'Sandbox SSL Cloudflare for SaaS aktif (mode lokal).'
       : `CNAME & SSL edge aktif untuk ${targetDomain}.`;
     saveState(state);
-    return ok({ settings: state.settings });
+    return ok({ settings });
   }
 
   if (pathname === '/api/settings/domains/active' && verb === 'PATCH') {
     if (!user) return authError(401, 'Sesi tidak valid.');
     const requested = String(body.activeDomain || '').trim().toLowerCase();
+    const settings = getWorkspaceSettings(state, user.workspaceId);
     if (!requested) {
-      state.settings.activeDomain = '';
+      settings.activeDomain = '';
     } else {
-      const exists = state.settings.customDomains.some((d) => d.domain === requested);
+      const exists = settings.customDomains.some((d) => d.domain === requested);
       if (!exists) return authError(404, 'Domain kustom belum terdaftar.');
-      state.settings.activeDomain = requested;
+      settings.activeDomain = requested;
     }
     saveState(state);
-    return ok({ settings: state.settings });
+    return ok({ settings });
   }
 
   const domainDelMatch = pathname.match(/^\/api\/settings\/domains\/([^/]+)$/);
   if (domainDelMatch && verb === 'DELETE') {
     if (!user) return authError(401, 'Sesi tidak valid.');
     const target = decodeURIComponent(domainDelMatch[1]).toLowerCase();
-    state.settings.customDomains = state.settings.customDomains.filter((d) => d.domain !== target);
-    if (state.settings.activeDomain === target) state.settings.activeDomain = '';
+    const settings = getWorkspaceSettings(state, user.workspaceId);
+    settings.customDomains = settings.customDomains.filter((d) => d.domain !== target);
+    if (settings.activeDomain === target) settings.activeDomain = '';
     saveState(state);
-    return ok({ settings: state.settings });
+    return ok({ settings });
   }
 
-  // 4. Developer keys & Webhooks & Zapier
+  // 4. Developer keys & Webhooks & Zapier (Workspace Scoped)
   if (pathname === '/api/developer/keys' && verb === 'GET') {
     if (!user) return authError(401, 'Sesi tidak valid.');
-    return ok({ apiKeys: state.apiKeys });
+    return ok({ apiKeys: filterByWorkspace(state.apiKeys, user.workspaceId) });
   }
 
   if (pathname === '/api/developer/keys' && verb === 'POST') {
@@ -760,6 +1042,7 @@ export async function handleFallbackRequest(
     const rawKey = `tk_live_${randomHex(16)}`;
     const entry: ApiKeyEntry = {
       id: `key-${Date.now()}`,
+      workspaceId: user.workspaceId,
       name,
       prefix: rawKey.slice(0, 14),
       keyHash: await sha256HexBrowser(rawKey),
@@ -775,14 +1058,19 @@ export async function handleFallbackRequest(
   if (keyDelMatch && verb === 'DELETE') {
     if (!user) return authError(401, 'Sesi tidak valid.');
     const id = decodeURIComponent(keyDelMatch[1]);
-    state.apiKeys = state.apiKeys.filter((k) => k.id !== id);
+    state.apiKeys = state.apiKeys.filter(
+      (k) => !(k.id === id && (k.workspaceId || DEFAULT_WORKSPACE_ID) === user.workspaceId)
+    );
     saveState(state);
     return ok({ ok: true });
   }
 
   if (pathname === '/api/developer/webhooks' && verb === 'GET') {
     if (!user) return authError(401, 'Sesi tidak valid.');
-    return ok({ webhooks: state.webhooks, logs: state.webhookLogs });
+    return ok({
+      webhooks: filterByWorkspace(state.webhooks, user.workspaceId),
+      logs: filterByWorkspace(state.webhookLogs, user.workspaceId),
+    });
   }
 
   if (pathname === '/api/developer/webhooks' && verb === 'POST') {
@@ -796,6 +1084,7 @@ export async function handleFallbackRequest(
 
     const wh: WebhookConfig = {
       id: `wh-${Date.now()}`,
+      workspaceId: user.workspaceId,
       name,
       targetUrl: urlCheck.normalizedUrl,
       events: validEvents,
@@ -812,10 +1101,11 @@ export async function handleFallbackRequest(
   if (whTestMatch && verb === 'POST') {
     if (!user) return authError(401, 'Sesi tidak valid.');
     const id = decodeURIComponent(whTestMatch[1]);
-    const wh = state.webhooks.find((w) => w.id === id);
+    const wh = filterByWorkspace(state.webhooks, user.workspaceId).find((w) => w.id === id);
     if (!wh) return authError(404, 'Webhook tidak ditemukan.');
     const logEntry: WebhookDeliveryLog = {
       id: `whlog-${Date.now()}`,
+      workspaceId: user.workspaceId,
       webhookId: wh.id,
       event: 'link.clicked',
       targetUrl: wh.targetUrl,
@@ -825,16 +1115,18 @@ export async function handleFallbackRequest(
       createdAt: new Date().toISOString(),
     };
     state.webhookLogs.unshift(logEntry);
-    if (state.webhookLogs.length > 50) state.webhookLogs.length = 50;
+    if (state.webhookLogs.length > 100) state.webhookLogs.length = 100;
     saveState(state);
-    return ok({ log: logEntry, logs: state.webhookLogs });
+    return ok({ log: logEntry, logs: filterByWorkspace(state.webhookLogs, user.workspaceId) });
   }
 
   const whDelMatch = pathname.match(/^\/api\/developer\/webhooks\/([^/]+)$/);
   if (whDelMatch && verb === 'DELETE') {
     if (!user) return authError(401, 'Sesi tidak valid.');
     const id = decodeURIComponent(whDelMatch[1]);
-    state.webhooks = state.webhooks.filter((w) => w.id !== id);
+    state.webhooks = state.webhooks.filter(
+      (w) => !(w.id === id && (w.workspaceId || DEFAULT_WORKSPACE_ID) === user.workspaceId)
+    );
     saveState(state);
     return ok({ ok: true });
   }
@@ -857,14 +1149,16 @@ export async function handleFallbackRequest(
       if (state.links.some((l) => l.slug === slug)) return authError(409, `Slug "${slug}" sudah dipakai.`);
     }
 
+    const wsSettings = getWorkspaceSettings(state, user.workspaceId);
     const nowIso = new Date().toISOString();
     const newLink: ShortLinkItem = {
       slug,
       ownerId: user.username,
+      workspaceId: user.workspaceId,
       linkType: 'url',
       targetUrl: urlCheck.normalizedUrl,
       title: String(body.title || `Zapier · ${body.source_app || 'Automation'}`),
-      customDomain: state.settings.activeDomain || '',
+      customDomain: wsSettings.activeDomain || '',
       redirectType: 302,
       isActive: true,
       hasPassword: false,
@@ -888,7 +1182,7 @@ export async function handleFallbackRequest(
       {
         status: 'ok',
         integration: String(body.source_app || 'Zapier / Make'),
-        shortUrl: state.settings.activeDomain ? `https://${state.settings.activeDomain}/${slug}` : `/s/${slug}`,
+        shortUrl: wsSettings.activeDomain ? `https://${wsSettings.activeDomain}/${slug}` : `/s/${slug}`,
         slug,
         targetUrl: newLink.targetUrl,
         createdAt: nowIso,
@@ -897,10 +1191,10 @@ export async function handleFallbackRequest(
     );
   }
 
-  // 5. Links & Bulk
+  // 5. Links & Bulk (Workspace Scoped)
   if (pathname === '/api/links' && verb === 'GET') {
     if (!user) return authError(401, 'Sesi tidak valid atau telah berakhir.');
-    return ok({ links: state.links });
+    return ok({ links: filterByWorkspace(state.links, user.workspaceId) });
   }
 
   if (pathname === '/api/links' && verb === 'POST') {
@@ -941,12 +1235,13 @@ export async function handleFallbackRequest(
 
     const passwordStr = typeof body.password === 'string' ? body.password.trim() : '';
     const passwordHash = passwordStr ? await sha256HexBrowser(passwordStr) : '';
-    const resolvedDomain = resolveCustomDomain(state, body.customDomain);
+    const resolvedDomain = resolveCustomDomain(state, user.workspaceId, body.customDomain);
     const nowIso = new Date().toISOString();
 
     const newLink: ShortLinkItem = {
       slug: finalSlug,
       ownerId: user.username,
+      workspaceId: user.workspaceId,
       linkType,
       targetUrl: normalizedTarget,
       title: String(body.title || '').trim() || (linkType === 'vcard' ? `Kontak · ${(body.vcard as { fullName?: string })?.fullName || finalSlug}` : finalSlug),
@@ -982,7 +1277,7 @@ export async function handleFallbackRequest(
   if (pathname === '/api/links/bulk' && verb === 'POST') {
     if (!user) return authError(401, 'Sesi tidak valid.');
     const rows = Array.isArray(body.rows) ? body.rows : [];
-    const domain = resolveCustomDomain(state, body.customDomain);
+    const domain = resolveCustomDomain(state, user.workspaceId, body.customDomain);
     const results: BulkCreateRowResult[] = [];
     const createdLinks: ShortLinkItem[] = [];
 
@@ -1021,6 +1316,7 @@ export async function handleFallbackRequest(
       const created: ShortLinkItem = {
         slug: finalSlug,
         ownerId: user.username,
+        workspaceId: user.workspaceId,
         linkType: 'url',
         targetUrl: urlCheck.normalizedUrl,
         title: String(r.title || '').trim() || finalSlug,
@@ -1075,11 +1371,10 @@ export async function handleFallbackRequest(
   const linkItemMatch = pathname.match(/^\/api\/links\/([^/]+)$/);
   if (linkItemMatch) {
     const slug = decodeURIComponent(linkItemMatch[1]).toLowerCase();
-    const idx = state.links.findIndex((l) => l.slug === slug);
 
     if (verb === 'GET') {
-      if (idx === -1) return authError(404, 'Tautan tidak ditemukan.');
-      const item = state.links[idx];
+      const item = state.links.find((l) => l.slug === slug);
+      if (!item) return authError(404, 'Tautan tidak ditemukan.');
       return ok({
         link: { ...item, passwordHash: '' },
         expired: isLinkExpired(item.expiresAt),
@@ -1087,9 +1382,13 @@ export async function handleFallbackRequest(
       });
     }
 
+    if (!user) return authError(401, 'Sesi tidak valid.');
+    const idx = state.links.findIndex(
+      (l) => l.slug === slug && (l.workspaceId || DEFAULT_WORKSPACE_ID) === user.workspaceId
+    );
+    if (idx === -1) return authError(404, 'Tautan tidak ditemukan di ruangan Anda.');
+
     if (verb === 'PATCH') {
-      if (!user) return authError(401, 'Sesi tidak valid.');
-      if (idx === -1) return authError(404, 'Tautan tidak ditemukan.');
       const current = state.links[idx];
 
       let nextSlug = current.slug;
@@ -1161,7 +1460,9 @@ export async function handleFallbackRequest(
       }
       if (nextSlug !== slug) {
         for (const click of state.clicks) {
-          if (click.slug === slug) click.slug = nextSlug;
+          if (click.slug === slug && (click.workspaceId || DEFAULT_WORKSPACE_ID) === user.workspaceId) {
+            click.slug = nextSlug;
+          }
         }
       }
       updated.updatedAt = new Date().toISOString();
@@ -1171,25 +1472,64 @@ export async function handleFallbackRequest(
     }
 
     if (verb === 'DELETE') {
-      if (!user) return authError(401, 'Sesi tidak valid.');
-      if (idx === -1) return authError(404, 'Tautan tidak ditemukan.');
       state.links.splice(idx, 1);
       saveState(state);
       return ok({ ok: true });
     }
   }
 
-  // 6. Analytics
+  // 6. Analytics (Workspace Scoped)
   if (pathname === '/api/analytics' && verb === 'GET') {
     if (!user) return authError(401, 'Sesi tidak valid.');
     const filterSlug = urlObj.searchParams.get('slug')?.toLowerCase() || undefined;
-    return ok(computeAnalytics(state, filterSlug) as unknown as Record<string, unknown>);
+    return ok(computeAnalytics(state, user.workspaceId, filterSlug) as unknown as Record<string, unknown>);
   }
 
-  // 7. Link-in-Bio (Unlimited multi-profile + full edit)
+  // 7. Link-in-Bio (Workspace Scoped + Per-Item Password Protection)
+  const buildBioItems = async (
+    incomingItems: BioLinkEntry[],
+    prevItems: BioLinkEntry[],
+    ownerUsername: string
+  ): Promise<BioLinkEntry[]> => {
+    const prevMap = new Map(prevItems.map((p) => [p.id, p]));
+    const nowIso = new Date().toISOString();
+    const out: BioLinkEntry[] = [];
+    for (let i = 0; i < incomingItems.length; i++) {
+      const it = incomingItems[i];
+      const id = it.id || `bio-${Date.now()}-${i}`;
+      const prev = prevMap.get(id);
+      let hasPassword = Boolean(prev?.hasPassword);
+      let passwordHash = prev?.passwordHash || '';
+      if (it.clearPassword === true) {
+        hasPassword = false;
+        passwordHash = '';
+      } else if (typeof it.password === 'string' && it.password.trim()) {
+        hasPassword = true;
+        passwordHash = await sha256HexBrowser(it.password.trim());
+      }
+      out.push({
+        id,
+        ownerId: ownerUsername,
+        title: String(it.title || 'Tautan'),
+        url: String(it.url || 'https://tautkilat.id'),
+        badge: it.badge,
+        hasPassword,
+        passwordHash,
+        order: i,
+        clicks: Number(it.clicks ?? prev?.clicks ?? 0),
+        isActive: it.isActive !== false,
+        createdAt: it.createdAt || prev?.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+    }
+    return out;
+  };
+
   if (pathname === '/api/bios' && verb === 'GET') {
     if (!user) return authError(401, 'Sesi tidak valid.');
-    const profiles = [...state.bios].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const profiles = filterByWorkspace(state.bios, user.workspaceId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map(sanitizeBioProfileForDashboard);
     return ok({ profiles });
   }
 
@@ -1204,9 +1544,11 @@ export async function handleFallbackRequest(
     if (!displayName) return authError(400, 'Nama tampilan profil wajib diisi.');
     const nowIso = new Date().toISOString();
     const incomingItems = Array.isArray(body.items) ? (body.items as BioLinkEntry[]) : [];
+    const builtItems = await buildBioItems(incomingItems, [], user.username);
     const created: BioProfile = {
       handle: hc.normalizedSlug,
       ownerId: user.username,
+      workspaceId: user.workspaceId,
       displayName: displayName.slice(0, 80),
       bio: String(body.bio || '').slice(0, 280),
       theme: (body.theme as BioProfile['theme']) || 'cobalt',
@@ -1218,24 +1560,32 @@ export async function handleFallbackRequest(
           : '/src/assets/images/avatar_bio_creator_1794832316229.jpg',
       backgroundImageUrl: typeof body.backgroundImageUrl === 'string' ? body.backgroundImageUrl.trim() : '',
       backgroundOverlay: (body.backgroundOverlay as BioProfile['backgroundOverlay']) || 'dark',
-      items: incomingItems.map((it, i) => ({
-        id: it.id || `bio-${Date.now()}-${i}`,
-        ownerId: user.username,
-        title: String(it.title || 'Tautan'),
-        url: String(it.url || 'https://tautkilat.id'),
-        badge: it.badge,
-        order: i,
-        clicks: Number(it.clicks || 0),
-        isActive: it.isActive !== false,
-        createdAt: it.createdAt || nowIso,
-        updatedAt: nowIso,
-      })),
+      items: builtItems,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
     state.bios.unshift(created);
     saveState(state);
-    return ok({ profile: created }, 201);
+    return ok({ profile: sanitizeBioProfileForDashboard(created) }, 201);
+  }
+
+  const bioUnlockMatch = pathname.match(/^\/api\/bio\/([^/]+)\/items\/([^/]+)\/unlock$/);
+  if (bioUnlockMatch && verb === 'POST') {
+    const handle = decodeURIComponent(bioUnlockMatch[1]).toLowerCase();
+    const itemId = decodeURIComponent(bioUnlockMatch[2]);
+    const profile = state.bios.find((b) => b.handle === handle);
+    if (!profile) return authError(404, 'Profil Link-in-Bio tidak ditemukan.');
+    const item = profile.items.find((i) => i.id === itemId && i.isActive);
+    if (!item) return authError(404, 'Tautan bio tidak ditemukan.');
+    if (item.hasPassword) {
+      const candidateHash = await sha256HexBrowser(String(body.password || ''));
+      if (candidateHash !== item.passwordHash) {
+        return authError(401, 'Kata sandi tautan bio salah.');
+      }
+    }
+    item.clicks += 1;
+    saveState(state);
+    return ok({ url: item.url, clicks: item.clicks });
   }
 
   const bioClickMatch = pathname.match(/^\/api\/bio\/([^/]+)\/click$/);
@@ -1257,13 +1607,17 @@ export async function handleFallbackRequest(
     if (verb === 'GET') {
       const profile = state.bios.find((b) => b.handle === handle);
       if (!profile) return authError(404, 'Profil Link-in-Bio tidak ditemukan.');
-      return ok({ profile });
+      return ok({ profile: maskProtectedBioProfileForPublic(profile) });
     }
     if (verb === 'PUT') {
       if (!user) return authError(401, 'Sesi tidak valid.');
       const nowIso = new Date().toISOString();
       const incomingItems = Array.isArray(body.items) ? (body.items as BioLinkEntry[]) : [];
       const idx = state.bios.findIndex((b) => b.handle === handle);
+      const prev = idx >= 0 ? state.bios[idx] : undefined;
+      if (prev && (prev.workspaceId || DEFAULT_WORKSPACE_ID) !== user.workspaceId) {
+        return authError(403, 'Profil Link-in-Bio ini berada di ruangan lain.');
+      }
       let targetHandle = handle;
       if (typeof body.newHandle === 'string' && body.newHandle.trim() && body.newHandle.trim().toLowerCase() !== handle) {
         const hc = validateSlug(body.newHandle);
@@ -1273,10 +1627,11 @@ export async function handleFallbackRequest(
         }
         targetHandle = hc.normalizedSlug;
       }
-      const prev = idx >= 0 ? state.bios[idx] : undefined;
+      const builtItems = await buildBioItems(incomingItems, prev?.items || [], user.username);
       const updated: BioProfile = {
         handle: targetHandle,
         ownerId: prev?.ownerId || user.username,
+        workspaceId: prev?.workspaceId || user.workspaceId,
         displayName: String(body.displayName || targetHandle),
         bio: String(body.bio || ''),
         theme: (body.theme as BioProfile['theme']) || 'cobalt',
@@ -1291,30 +1646,21 @@ export async function handleFallbackRequest(
             ? body.backgroundImageUrl.trim()
             : prev?.backgroundImageUrl ?? '',
         backgroundOverlay: (body.backgroundOverlay as BioProfile['backgroundOverlay']) || prev?.backgroundOverlay || 'dark',
-        items: incomingItems.map((it, i) => ({
-          id: it.id || `bio-${Date.now()}-${i}`,
-          ownerId: user.username,
-          title: String(it.title || 'Tautan'),
-          url: String(it.url || 'https://tautkilat.id'),
-          badge: it.badge,
-          order: i,
-          clicks: Number(it.clicks || 0),
-          isActive: it.isActive !== false,
-          createdAt: it.createdAt || nowIso,
-          updatedAt: nowIso,
-        })),
+        items: builtItems,
         createdAt: prev?.createdAt || nowIso,
         updatedAt: nowIso,
       };
       if (idx >= 0) state.bios[idx] = updated;
       else state.bios.unshift(updated);
       saveState(state);
-      return ok({ profile: updated, previousHandle: handle });
+      return ok({ profile: sanitizeBioProfileForDashboard(updated), previousHandle: handle });
     }
     if (verb === 'DELETE') {
       if (!user) return authError(401, 'Sesi tidak valid.');
-      const idx = state.bios.findIndex((b) => b.handle === handle);
-      if (idx === -1) return authError(404, 'Profil Link-in-Bio tidak ditemukan.');
+      const idx = state.bios.findIndex(
+        (b) => b.handle === handle && (b.workspaceId || DEFAULT_WORKSPACE_ID) === user.workspaceId
+      );
+      if (idx === -1) return authError(404, 'Profil Link-in-Bio tidak ditemukan di ruangan ini.');
       state.bios.splice(idx, 1);
       saveState(state);
       return ok({ deleted: true });

@@ -153,9 +153,11 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // 2. Load workspace data once sessionUser is authenticated
+  // 2. Load workspace data once sessionUser is authenticated (or switches workspace)
+  const activeWorkspaceKey = sessionUser?.workspaceId || '';
+  const activeUsernameKey = sessionUser?.username || '';
   useEffect(() => {
-    if (!sessionUser) return;
+    if (!activeUsernameKey) return;
     let unsubFirestore: (() => void) | undefined;
     setLinksLoading(true);
 
@@ -166,18 +168,23 @@ export default function App() {
 
     apiFetchDomainSettings()
       .then((settings) => setDomainSettings(settings))
-      .catch(() => {});
+      .catch(() => setDomainSettings(DEFAULT_DOMAIN_SETTINGS));
 
     apiFetchBios()
       .then((profiles) => {
-        if (profiles.length > 0) {
-          setBioProfiles(profiles);
-          setActiveBioHandle((prev) =>
-            profiles.some((p) => p.handle === prev) ? prev : profiles[0].handle
-          );
-        }
+        setBioProfiles(profiles);
+        setActiveBioHandle((prev) =>
+          profiles.length === 0
+            ? ''
+            : profiles.some((p) => p.handle === prev)
+            ? prev
+            : profiles[0].handle
+        );
       })
-      .catch(() => {});
+      .catch(() => {
+        setBioProfiles([]);
+        setActiveBioHandle('');
+      });
 
     if (googleUser) {
       unsubFirestore = subscribeUserShortLinks(
@@ -199,7 +206,7 @@ export default function App() {
     return () => {
       if (unsubFirestore) unsubFirestore();
     };
-  }, [sessionUser, googleUser]);
+  }, [activeUsernameKey, activeWorkspaceKey, googleUser]);
 
   // 3. Load Analytics
   const refreshAnalytics = useCallback(
@@ -228,6 +235,9 @@ export default function App() {
     await apiLogout();
     setSessionUser(null);
     setLinks([]);
+    setBioProfiles([]);
+    setActiveBioHandle('');
+    setDomainSettings(DEFAULT_DOMAIN_SETTINGS);
     setAnalytics(null);
     setActiveTab('shortener');
   };
@@ -409,9 +419,8 @@ export default function App() {
     await apiDeleteBio(handle);
     setBioProfiles((prev) => {
       const remaining = prev.filter((p) => p.handle !== handle);
-      const next = remaining.length > 0 ? remaining : [DEFAULT_BIO_PROFILE];
-      setActiveBioHandle((cur) => (cur === handle ? next[0].handle : cur));
-      return next;
+      setActiveBioHandle((cur) => (cur === handle ? (remaining[0]?.handle || '') : cur));
+      return remaining;
     });
   };
 
@@ -479,7 +488,7 @@ export default function App() {
     return (
       <>
         <RedirectGatePage slug={publicRoute.slug} onBackHome={navigateHome} />
-        <FeatureHelpWidget currentContext="public-redirect" />
+        {sessionUser && <FeatureHelpWidget currentContext="public-redirect" />}
       </>
     );
   }
@@ -488,7 +497,7 @@ export default function App() {
     return (
       <>
         <PublicBioPage handle={publicRoute.handle} onBackHome={navigateHome} />
-        <FeatureHelpWidget currentContext="public-bio" />
+        {sessionUser && <FeatureHelpWidget currentContext="public-bio" />}
       </>
     );
   }
@@ -503,12 +512,7 @@ export default function App() {
   }
 
   if (!sessionUser) {
-    return (
-      <>
-        <LoginPage onLoginSuccess={(u) => setSessionUser(u)} />
-        <FeatureHelpWidget currentContext="login" />
-      </>
-    );
+    return <LoginPage onLoginSuccess={(u) => setSessionUser(u)} />;
   }
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://taut.id';
@@ -604,6 +608,10 @@ export default function App() {
             googleEmail={googleUser?.email || null}
             googleDisplayName={googleUser?.displayName || null}
             googleLoading={googleAuthLoading}
+            onSessionUserChange={(nextUser) => {
+              setSessionUser(nextUser);
+              setAnalyticsSlug('all');
+            }}
             onAddDomain={handleAddDomain}
             onVerifyDomain={handleVerifyDomain}
             onSetActiveDomain={handleSetActiveDomain}

@@ -7,15 +7,31 @@ export type LinkType = 'url' | 'vcard';
 export type SslStatus = 'pending_cname' | 'verifying_ssl' | 'active';
 export type DomainPlanTier = 'free' | 'paid';
 
+export interface WorkspaceRoom {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  memberCount?: number;
+  linkCount?: number;
+  bioCount?: number;
+}
+
 export interface AuthSessionUser {
   username: string;
   role: UserRole;
+  workspaceId: string;
+  workspaceName?: string;
   createdAt: string;
 }
 
 export interface TeamMember {
   username: string;
   role: UserRole;
+  workspaceId: string;
+  workspaceName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -89,6 +105,7 @@ export interface VCardData {
 
 export interface ApiKeyEntry {
   id: string;
+  workspaceId?: string;
   name: string;
   prefix: string; // e.g. 'tk_live_ab12cd'
   keyHash: string;
@@ -99,6 +116,7 @@ export interface ApiKeyEntry {
 
 export interface WebhookConfig {
   id: string;
+  workspaceId?: string;
   name: string;
   targetUrl: string;
   events: Array<'link.clicked' | 'link.created' | 'link.quota_reached'>;
@@ -109,6 +127,7 @@ export interface WebhookConfig {
 
 export interface WebhookDeliveryLog {
   id: string;
+  workspaceId?: string;
   webhookId: string;
   event: string;
   targetUrl: string;
@@ -127,6 +146,7 @@ export interface AccountSettings {
 export interface ShortLinkItem {
   slug: string;
   ownerId: string;
+  workspaceId?: string;
   linkType?: LinkType;
   targetUrl: string;
   title: string;
@@ -157,6 +177,7 @@ export interface ShortLinkItem {
 export interface ClickEventItem {
   id: string;
   ownerId: string;
+  workspaceId?: string;
   slug: string;
   country: string;
   city: string;
@@ -177,6 +198,10 @@ export interface BioLinkEntry {
   title: string;
   url: string;
   badge?: string;
+  hasPassword?: boolean;
+  passwordHash?: string;
+  password?: string;
+  clearPassword?: boolean;
   order: number;
   clicks: number;
   isActive: boolean;
@@ -189,6 +214,7 @@ export type BioBackgroundOverlay = 'dark' | 'light' | 'none';
 export interface BioProfile {
   handle: string;
   ownerId: string;
+  workspaceId?: string;
   displayName: string;
   bio: string;
   theme: BioTheme;

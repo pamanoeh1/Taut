@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowRightLeft,
   Check,
   CheckCircle2,
   Cloud,
   Code2,
   Copy,
+  Database,
   Globe,
   KeyRound,
+  Pencil,
   Plus,
   RefreshCw,
   Send,
@@ -15,6 +18,7 @@ import {
   UserPlus,
   Users,
   Webhook,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -22,15 +26,21 @@ import {
   apiChangePassword,
   apiCreateApiKey,
   apiCreateWebhook,
+  apiCreateWorkspace,
   apiDeleteApiKey,
   apiDeleteTeamMember,
   apiDeleteWebhook,
+  apiDeleteWorkspace,
   apiFetchApiKeys,
   apiFetchScannerStatus,
   apiFetchTeamMembers,
   apiFetchWebhooks,
+  apiFetchWorkspaces,
+  apiSwitchWorkspace,
   apiTestWebhook,
   apiTriggerZapierSimulation,
+  apiUpdateTeamMember,
+  apiUpdateWorkspace,
 } from '../services/shortlinkStore';
 import type {
   AccountSettings,
@@ -41,6 +51,7 @@ import type {
   UserRole,
   WebhookConfig,
   WebhookDeliveryLog,
+  WorkspaceRoom,
 } from '../types/shortlink';
 
 interface SettingsWorkspaceProps {
@@ -49,6 +60,7 @@ interface SettingsWorkspaceProps {
   googleEmail: string | null;
   googleDisplayName: string | null;
   googleLoading: boolean;
+  onSessionUserChange?: (user: AuthSessionUser) => void;
   onAddDomain: (domain: string, setAsDefault: boolean, planTier: DomainPlanTier) => Promise<void>;
   onVerifyDomain: (domain: string, activateSandbox?: boolean) => Promise<void>;
   onSetActiveDomain: (domain: string) => Promise<void>;
@@ -66,6 +78,7 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
   googleEmail,
   googleDisplayName,
   googleLoading,
+  onSessionUserChange,
   onAddDomain,
   onVerifyDomain,
   onSetActiveDomain,
@@ -128,12 +141,26 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
   const [passError, setPassError] = useState<string | null>(null);
   const [passNotice, setPassNotice] = useState<string | null>(null);
 
-  // Team Management state (Super Admin)
+  // Workspace Rooms & Team Management state (Super Admin)
+  const [workspaces, setWorkspaces] = useState<WorkspaceRoom[]>([]);
+  const [wsLoading, setWsLoading] = useState(false);
+  const [wsName, setWsName] = useState('');
+  const [wsDescription, setWsDescription] = useState('');
+  const [wsSaving, setWsSaving] = useState(false);
+  const [wsError, setWsError] = useState<string | null>(null);
+  const [wsNotice, setWsNotice] = useState<string | null>(null);
+  const [editingWsId, setEditingWsId] = useState<string | null>(null);
+  const [editWsName, setEditWsName] = useState('');
+  const [editWsDesc, setEditWsDesc] = useState('');
+
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
   const [memberUsername, setMemberUsername] = useState('');
   const [memberPassword, setMemberPassword] = useState('');
   const [memberRole, setMemberRole] = useState<UserRole>('member');
+  const [memberWorkspaceId, setMemberWorkspaceId] = useState<string>(
+    sessionUser.workspaceId || 'default'
+  );
   const [memberSaving, setMemberSaving] = useState(false);
   const [memberError, setMemberError] = useState<string | null>(null);
   const [memberNotice, setMemberNotice] = useState<string | null>(null);
@@ -149,27 +176,53 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
         setWebhookLogs(d.logs);
       })
       .catch(() => {});
-  }, []);
+  }, [sessionUser.workspaceId]);
+
+  const reloadAdminData = async () => {
+    if (sessionUser.role !== 'super_admin') return;
+    setMembersLoading(true);
+    setWsLoading(true);
+    try {
+      const [wsRes, memberList] = await Promise.all([apiFetchWorkspaces(), apiFetchTeamMembers()]);
+      setWorkspaces(wsRes.workspaces);
+      setMembers(memberList);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal memuat data ruangan & anggota.';
+      setMemberError(msg);
+    } finally {
+      setMembersLoading(false);
+      setWsLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (sessionUser.role !== 'super_admin') return;
     let cancelled = false;
     setMembersLoading(true);
+    setWsLoading(true);
     setMemberError(null);
-    apiFetchTeamMembers()
-      .then((list) => {
-        if (!cancelled) setMembers(list);
+    setWsError(null);
+    Promise.all([apiFetchWorkspaces(), apiFetchTeamMembers()])
+      .then(([wsRes, list]) => {
+        if (cancelled) return;
+        setWorkspaces(wsRes.workspaces);
+        setMembers(list);
       })
       .catch((err) => {
-        if (!cancelled) setMemberError(err instanceof Error ? err.message : 'Gagal memuat anggota.');
+        if (!cancelled) {
+          setMemberError(err instanceof Error ? err.message : 'Gagal memuat anggota.');
+        }
       })
       .finally(() => {
-        if (!cancelled) setMembersLoading(false);
+        if (!cancelled) {
+          setMembersLoading(false);
+          setWsLoading(false);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [sessionUser.role]);
+  }, [sessionUser.role, sessionUser.workspaceId]);
 
   const handleLinkDomain = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -321,6 +374,77 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
     }
   };
 
+  const handleCreateWorkspace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWsError(null);
+    setWsNotice(null);
+    if (!wsName.trim()) {
+      setWsError('Nama ruangan/database wajib diisi.');
+      return;
+    }
+    setWsSaving(true);
+    try {
+      const created = await apiCreateWorkspace({
+        name: wsName.trim(),
+        description: wsDescription.trim(),
+      });
+      setWorkspaces((prev) => [...prev, created]);
+      setWsNotice(`Ruangan database "${created.name}" (${created.id}) berhasil dibuat.`);
+      setWsName('');
+      setWsDescription('');
+    } catch (err) {
+      setWsError(err instanceof Error ? err.message : 'Gagal membuat ruangan database.');
+    } finally {
+      setWsSaving(false);
+    }
+  };
+
+  const handleSaveWorkspaceEdit = async (id: string) => {
+    setWsError(null);
+    setWsNotice(null);
+    try {
+      const updated = await apiUpdateWorkspace(id, {
+        name: editWsName.trim(),
+        description: editWsDesc.trim(),
+      });
+      setWorkspaces((prev) => prev.map((w) => (w.id === id ? { ...w, ...updated } : w)));
+      setEditingWsId(null);
+      setWsNotice(`Ruangan "${updated.name}" berhasil diperbarui.`);
+      if (sessionUser.workspaceId === id && onSessionUserChange) {
+        onSessionUserChange({ ...sessionUser, workspaceName: updated.name });
+      }
+      await reloadAdminData();
+    } catch (err) {
+      setWsError(err instanceof Error ? err.message : 'Gagal memperbarui ruangan.');
+    }
+  };
+
+  const handleSwitchWorkspace = async (workspaceId: string) => {
+    setWsError(null);
+    setWsNotice(null);
+    try {
+      const nextUser = await apiSwitchWorkspace(workspaceId);
+      if (onSessionUserChange) {
+        onSessionUserChange(nextUser);
+      }
+      setWsNotice(`Sekarang Anda mengelola ruangan "${nextUser.workspaceName || nextUser.workspaceId}".`);
+    } catch (err) {
+      setWsError(err instanceof Error ? err.message : 'Gagal berpindah ruangan.');
+    }
+  };
+
+  const handleDeleteWorkspace = async (ws: WorkspaceRoom) => {
+    setWsError(null);
+    setWsNotice(null);
+    try {
+      await apiDeleteWorkspace(ws.id);
+      setWorkspaces((prev) => prev.filter((item) => item.id !== ws.id));
+      setWsNotice(`Ruangan "${ws.name}" telah dihapus.`);
+    } catch (err) {
+      setWsError(err instanceof Error ? err.message : 'Gagal menghapus ruangan.');
+    }
+  };
+
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
     setMemberError(null);
@@ -331,16 +455,39 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
     }
     setMemberSaving(true);
     try {
-      const added = await apiAddTeamMember(memberUsername.trim(), memberPassword, memberRole);
+      const added = await apiAddTeamMember(
+        memberUsername.trim(),
+        memberPassword,
+        memberRole,
+        memberWorkspaceId || 'default'
+      );
       setMembers((prev) => [...prev, added]);
-      setMemberNotice(`Anggota "${added.username}" berhasil ditambahkan.`);
+      setMemberNotice(
+        `Anggota "${added.username}" ditambahkan ke ruangan "${added.workspaceName || added.workspaceId}".`
+      );
       setMemberUsername('');
       setMemberPassword('');
       setMemberRole('member');
+      await reloadAdminData();
     } catch (err) {
       setMemberError(err instanceof Error ? err.message : 'Gagal menambah anggota.');
     } finally {
       setMemberSaving(false);
+    }
+  };
+
+  const handleChangeMemberWorkspace = async (username: string, nextWorkspaceId: string) => {
+    setMemberError(null);
+    setMemberNotice(null);
+    try {
+      const updated = await apiUpdateTeamMember(username, { workspaceId: nextWorkspaceId });
+      setMembers((prev) => prev.map((m) => (m.username === username ? updated : m)));
+      setMemberNotice(
+        `Admin "${username}" dipindahkan ke ruangan "${updated.workspaceName || updated.workspaceId}".`
+      );
+      await reloadAdminData();
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : 'Gagal memindahkan ruangan anggota.');
     }
   };
 
@@ -351,6 +498,7 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
       await apiDeleteTeamMember(username);
       setMembers((prev) => prev.filter((m) => m.username !== username));
       setMemberNotice(`Anggota "${username}" telah dihapus.`);
+      await reloadAdminData();
     } catch (err) {
       setMemberError(err instanceof Error ? err.message : 'Gagal menghapus anggota.');
     }
@@ -1153,6 +1301,204 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
             </section>
           </div>
 
+          {/* Active Workspace Room Indicator */}
+          <section aria-labelledby="active-room-heading" className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Database className="w-5 h-5 text-blue-800 mt-0.5 shrink-0" aria-hidden="true" />
+              <div>
+                <h2 id="active-room-heading" className="font-display text-base font-bold text-slate-900">
+                  Ruangan / Database Aktif:{' '}
+                  <span className="text-blue-800">{sessionUser.workspaceName || 'Ruang Utama'}</span>
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  ID Ruangan: <code className="font-mono">{sessionUser.workspaceId || 'default'}</code> ·{' '}
+                  {sessionUser.role === 'super_admin'
+                    ? 'Anda dapat membuat ruangan terpisah atau menggabungkan beberapa admin ke dalam satu ruangan yang sama di bawah ini.'
+                    : 'Ruangan database Anda ditetapkan khusus oleh Super Admin. Seluruh tautan, bio, domain, dan analitik di sini terisolasi.'}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Workspace Rooms Management (Super Admin Only) */}
+          {sessionUser.role === 'super_admin' && (
+            <section aria-labelledby="workspace-mgmt-heading" className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+              <div className="flex items-start gap-3 border-b border-slate-100 pb-4">
+                <Database className="w-5 h-5 text-blue-800 mt-0.5 shrink-0" aria-hidden="true" />
+                <div>
+                  <h2 id="workspace-mgmt-heading" className="font-display text-lg font-bold text-slate-900">
+                    Manajemen Ruangan / Database (Khusus Super Admin)
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Buat ruangan database terpisah agar Admin A dan Admin B tidak saling melihat data, atau tugaskan beberapa admin ke ruangan yang sama agar datanya tergabung.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleCreateWorkspace} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                <div className="sm:col-span-4">
+                  <label htmlFor="ws-name-input" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nama Ruangan / Database Baru
+                  </label>
+                  <input
+                    id="ws-name-input"
+                    type="text"
+                    value={wsName}
+                    onChange={(e) => setWsName(e.target.value)}
+                    placeholder="misal: Divisi Marketing B"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-800"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label htmlFor="ws-desc-input" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Keterangan (Opsional)
+                  </label>
+                  <input
+                    id="ws-desc-input"
+                    type="text"
+                    value={wsDescription}
+                    onChange={(e) => setWsDescription(e.target.value)}
+                    placeholder="Database khusus kampanye tim B"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-800"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={wsSaving}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-800 hover:bg-blue-900 disabled:opacity-60 rounded-lg whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{wsSaving ? 'Membuat...' : 'Buat Ruangan'}</span>
+                  </button>
+                </div>
+              </form>
+
+              {wsError && (
+                <div role="alert" className="px-3.5 py-2 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg">
+                  {wsError}
+                </div>
+              )}
+              {wsNotice && (
+                <div role="status" className="px-3.5 py-2 text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg">
+                  {wsNotice}
+                </div>
+              )}
+
+              {wsLoading ? (
+                <div className="py-4 text-xs text-slate-500">Memuat daftar ruangan database...</div>
+              ) : (
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
+                  {workspaces.map((ws) => {
+                    const isActiveWs = ws.id === (sessionUser.workspaceId || 'default');
+                    const isEditingWs = editingWsId === ws.id;
+                    const cannotDelete = ws.id === 'default' || isActiveWs || (ws.memberCount ?? 0) > 0;
+                    return (
+                      <div key={ws.id} className="p-4 space-y-2.5">
+                        {isEditingWs ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                            <input
+                              type="text"
+                              value={editWsName}
+                              onChange={(e) => setEditWsName(e.target.value)}
+                              aria-label="Edit nama ruangan"
+                              className="sm:col-span-4 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                            />
+                            <input
+                              type="text"
+                              value={editWsDesc}
+                              onChange={(e) => setEditWsDesc(e.target.value)}
+                              placeholder="Deskripsi ruangan"
+                              aria-label="Edit deskripsi ruangan"
+                              className="sm:col-span-6 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                            />
+                            <div className="sm:col-span-2 flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleSaveWorkspaceEdit(ws.id)}
+                                aria-label="Simpan perubahan ruangan"
+                                className="p-1.5 text-white bg-blue-800 hover:bg-blue-900 rounded-md"
+                              >
+                                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingWsId(null)}
+                                aria-label="Batal edit ruangan"
+                                className="p-1.5 text-slate-600 border border-slate-300 rounded-md"
+                              >
+                                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-semibold text-slate-900">{ws.name}</span>
+                                <code className="text-[11px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                                  {ws.id}
+                                </code>
+                                {isActiveWs && (
+                                  <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                                    Sedang Aktif
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs text-slate-500 mt-1">
+                                {ws.memberCount ?? 0} admin · {ws.linkCount ?? 0} tautan · {ws.bioCount ?? 0} halaman bio
+                                {ws.description ? ` — ${ws.description}` : ''}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {!isActiveWs && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSwitchWorkspace(ws.id)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 rounded-lg"
+                                >
+                                  <ArrowRightLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Masuk ke Ruangan</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingWsId(ws.id);
+                                  setEditWsName(ws.name);
+                                  setEditWsDesc(ws.description || '');
+                                }}
+                                aria-label={`Ubah nama ruangan ${ws.name}`}
+                                className="p-1.5 text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg"
+                              >
+                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={cannotDelete}
+                                onClick={() => handleDeleteWorkspace(ws)}
+                                aria-label={`Hapus ruangan ${ws.name}`}
+                                title={
+                                  cannotDelete
+                                    ? 'Ruang Utama, ruangan aktif, atau ruangan yang masih memiliki anggota tidak dapat dihapus'
+                                    : 'Hapus ruangan'
+                                }
+                                className="p-1.5 text-red-700 border border-slate-200 hover:bg-red-50 disabled:opacity-35 rounded-lg"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Team Management (Super Admin Only) */}
           {sessionUser.role === 'super_admin' && (
             <section aria-labelledby="team-mgmt-heading" className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
@@ -1160,16 +1506,16 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                 <Users className="w-5 h-5 text-blue-800 mt-0.5 shrink-0" aria-hidden="true" />
                 <div>
                   <h2 id="team-mgmt-heading" className="font-display text-lg font-bold text-slate-900">
-                    Manajemen Anggota (Super Admin)
+                    Manajemen Anggota &amp; Penugasan Ruangan (Super Admin)
                   </h2>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Tambahkan atau hapus anggota yang dapat mengakses dashboard shortlink. Semua kata sandi disimpan dalam bentuk hash teracak (scrypt).
+                    Tambahkan admin, atur ruangan database tiap admin (terpisah maupun digabung dalam satu ruangan), atau hapus akses anggota.
                   </p>
                 </div>
               </div>
 
               <form onSubmit={handleAddMember} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                <div className="sm:col-span-4">
+                <div className="sm:col-span-3">
                   <label htmlFor="member-username" className="block text-xs font-semibold text-slate-700 mb-1">
                     Username Anggota
                   </label>
@@ -1183,7 +1529,7 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                   />
                 </div>
 
-                <div className="sm:col-span-4">
+                <div className="sm:col-span-3">
                   <label htmlFor="member-password" className="block text-xs font-semibold text-slate-700 mb-1">
                     Kata Sandi Awal
                   </label>
@@ -1209,6 +1555,28 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                   >
                     <option value="member">Anggota</option>
                     <option value="super_admin">Super Admin</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label htmlFor="member-workspace" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ruangan / Database
+                  </label>
+                  <select
+                    id="member-workspace"
+                    value={memberWorkspaceId}
+                    onChange={(e) => setMemberWorkspaceId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-800"
+                  >
+                    {workspaces.length === 0 ? (
+                      <option value="default">Ruang Utama</option>
+                    ) : (
+                      workspaces.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 
@@ -1242,7 +1610,7 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                   {members.map((member) => {
                     const isSelf = member.username === sessionUser.username;
                     return (
-                      <div key={member.username} className="px-4 py-3 flex items-center justify-between gap-3">
+                      <div key={member.username} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-slate-900 font-mono">
                             {member.username}
@@ -1257,17 +1625,41 @@ export const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={isSelf}
-                          onClick={() => handleDeleteMember(member.username)}
-                          aria-label={`Hapus anggota ${member.username}`}
-                          title={isSelf ? 'Akun sedang digunakan' : 'Hapus anggota'}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-slate-200 hover:bg-red-50 disabled:opacity-40 disabled:hover:bg-white rounded-lg"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Hapus</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                            <span className="hidden md:inline">Ruangan:</span>
+                            <select
+                              aria-label={`Ruangan database untuk ${member.username}`}
+                              value={member.workspaceId || 'default'}
+                              onChange={(e) => handleChangeMemberWorkspace(member.username, e.target.value)}
+                              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-800"
+                            >
+                              {workspaces.length === 0 ? (
+                                <option value={member.workspaceId || 'default'}>
+                                  {member.workspaceName || 'Ruang Utama'}
+                                </option>
+                              ) : (
+                                workspaces.map((w) => (
+                                  <option key={w.id} value={w.id}>
+                                    {w.name}
+                                  </option>
+                                ))
+                              )}
+                            </select>
+                          </label>
+
+                          <button
+                            type="button"
+                            disabled={isSelf}
+                            onClick={() => handleDeleteMember(member.username)}
+                            aria-label={`Hapus anggota ${member.username}`}
+                            title={isSelf ? 'Akun sedang digunakan' : 'Hapus anggota'}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-slate-200 hover:bg-red-50 disabled:opacity-40 disabled:hover:bg-white rounded-lg"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Hapus</span>
+                          </button>
+                        </div>
                       </div>
                     );
                   })}

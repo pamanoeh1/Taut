@@ -69,8 +69,8 @@ const PAGE_GUIDES: PageGuide[] = [
         desc: 'Ubah handle URL (/u/namaanda & @namaanda), ganti nama tampilan dan deskripsi, unggah foto profil (avatar) langsung dari perangkat atau tempel URL, serta pasang foto background lengkap dengan pengatur kontras overlay (Gelap/Terang).',
       },
       {
-        title: 'Edit Inline & Urutan Tautan Bio',
-        desc: 'Klik ikon pensil pada tiap item tautan bio untuk mengubah judul, URL, maupun badge promosi langsung di tempat, atur urutan naik/turun, atau sembunyikan sementara.',
+        title: 'Edit Inline, Urutan & Proteksi Password Tautan Bio',
+        desc: 'Pasang kata sandi pada tiap tombol di Daftar Tautan Bio agar hanya pengunjung dengan sandi yang bisa membuka URL tujuan. Klik ikon pensil untuk mengubah judul, URL, badge, atau memperbarui/menghapus proteksi password.',
       },
       {
         title: 'Template Micro-Landing & Custom Domain Bio',
@@ -111,23 +111,27 @@ const PAGE_GUIDES: PageGuide[] = [
         desc: 'Otomatisasi pembuatan shortlink dari Google Sheets, Typeform, atau HubSpot lengkap dengan simulator uji coba serta status pemindai Phishing (Heuristik, Google Safe Browsing, VirusTotal).',
       },
       {
+        title: 'Ruangan / Database Terisolasi (Khusus Super Admin)',
+        desc: 'Super Admin dapat membuat ruangan database terpisah agar Admin A dan Admin B tidak saling melihat tautan/bio/analitik, atau menugaskan beberapa admin ke ruangan yang sama agar datanya tergabung.',
+      },
+      {
         title: 'Ganti Sandi, Sinkronisasi Cloud & Manajemen Anggota',
-        desc: 'Perbarui kata sandi akun, hubungkan akun Google untuk sinkronisasi Cloud Firestore, dan khusus Super Admin dapat menambah atau menghapus anggota dashboard.',
+        desc: 'Perbarui kata sandi akun, hubungkan akun Google untuk sinkronisasi Cloud Firestore, dan khusus Super Admin dapat menambah, memindahkan ruangan, atau menghapus anggota dashboard.',
       },
     ],
   },
   {
     id: 'blueprint',
-    label: 'Blueprint Arsitektur & Skrip PHP',
-    subtitle: 'Dokumentasi skema SQL, kode Node.js/Redis, serta modul enkripsi PHP InfinityFree.',
+    label: 'Blueprint Arsitektur, PHP & Cloudflare D1',
+    subtitle: 'Dokumentasi skema SQL, kode Node.js/Redis, PHP InfinityFree, serta Cloudflare Workers + D1 Free Tier.',
     features: [
       {
         title: 'Skema Database SQL & Arsitektur Rate-Limit/Redis',
         desc: 'Menyajikan DDL PostgreSQL/MySQL teroptimasi untuk tabel users, urls, dan analytics serta pola caching latensi <50ms dan rate limiting anti-bot.',
       },
       {
-        title: 'Modul PHP 7.4/8.x & Sandbox Enkripsi AES-256-GCM',
-        desc: 'Salin kode PHP siap jalan untuk hosting InfinityFree/cPanel (hashing password Bcrypt/Argon2id + enkripsi AES-256-GCM) dan uji coba langsung di Sandbox Interaktif.',
+        title: 'Cloudflare Workers + D1 (Free Tier) & PHP InfinityFree',
+        desc: 'Salin perintah deploy Cloudflare Workers + D1 binding (wrangler.toml, d1/schema.sql, worker/index.ts) atau modul PHP 7.4/8.x lengkap dengan Sandbox Enkripsi interaktif.',
       },
     ],
   },
